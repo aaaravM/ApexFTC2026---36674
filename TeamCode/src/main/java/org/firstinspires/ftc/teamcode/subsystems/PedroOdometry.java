@@ -52,23 +52,11 @@ import java.util.Deque;
  * one axis and backwards along the other. Ballistics wants field velocity. This class labels both
  * explicitly so the choice is always visible at the call site.
  */
-public class PedroOdometry {
-
-    /** A pose plus the timestamp it was true at. */
-    public static final class TimedPose {
-        public final long nanoTime;
-        public final double x, y, headingRad;
-        TimedPose(long nanoTime, double x, double y, double headingRad) {
-            this.nanoTime = nanoTime;
-            this.x = x;
-            this.y = y;
-            this.headingRad = headingRad;
-        }
-    }
+public class PedroOdometry implements PoseSource {
 
     private final Follower follower;
     private final GoBildaPinpointDriver pinpointForDiagnosticsOnly;
-    private final Deque<TimedPose> history = new ArrayDeque<>();
+    private final Deque<PoseSource.TimedPose> history = new ArrayDeque<>();
 
     private double x, y, headingRad;
     private double fieldVelX, fieldVelY, headingVelRad;
@@ -110,7 +98,7 @@ public class PedroOdometry {
         robotVelLeft = twist.vy;
 
         long now = System.nanoTime();
-        history.addLast(new TimedPose(now, x, y, headingRad));
+        history.addLast(new PoseSource.TimedPose(now, x, y, headingRad));
         long cutoff = now - (long) (RobotConstants.Odo.POSE_HISTORY_SECONDS * 1e9);
         while (!history.isEmpty() && history.peekFirst().nanoTime < cutoff) {
             history.removeFirst();
@@ -166,19 +154,19 @@ public class PedroOdometry {
      * {@code detection.frameAcquisitionNanoTime} here so a sighting is combined with the pose that
      * was true when the shutter opened rather than the pose now.
      */
-    public TimedPose getPoseAt(long nanoTime) {
-        if (history.isEmpty()) return new TimedPose(nanoTime, x, y, headingRad);
+    public PoseSource.TimedPose getPoseAt(long nanoTime) {
+        if (history.isEmpty()) return new PoseSource.TimedPose(nanoTime, x, y, headingRad);
         if (nanoTime >= history.peekLast().nanoTime) return history.peekLast();
         if (nanoTime <= history.peekFirst().nanoTime) return history.peekFirst();
 
-        TimedPose previous = history.peekFirst();
-        for (TimedPose p : history) {
+        PoseSource.TimedPose previous = history.peekFirst();
+        for (PoseSource.TimedPose p : history) {
             if (p.nanoTime >= nanoTime) {
                 double span = p.nanoTime - previous.nanoTime;
                 double fraction = span <= 0 ? 0 : (nanoTime - previous.nanoTime) / span;
                 // Interpolate heading the short way round so we never blend across the seam.
                 double dHeading = wrap(p.headingRad - previous.headingRad);
-                return new TimedPose(nanoTime,
+                return new PoseSource.TimedPose(nanoTime,
                         previous.x + (p.x - previous.x) * fraction,
                         previous.y + (p.y - previous.y) * fraction,
                         wrap(previous.headingRad + dHeading * fraction));

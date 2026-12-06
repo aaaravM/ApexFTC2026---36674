@@ -106,6 +106,11 @@ public class IntakeFlywheelTuner extends LinearOpMode {
         boolean rbWas = false, lbWas = false, touchWas = false;
 
         while (opModeIsActive()) {
+            // Sample the flywheel ONCE per loop; every Shooter getter below is a pure read.
+            // Without it actualRpm froze at 0 and every derived readout -- exit speed, flat
+            // range, flight time -- read 0 or a failReason no matter how fast the wheel turned.
+            shooter.update();
+
             // --- RPM setpoint ---------------------------------------------------------------
             // RPM: dpad up/down in 1s for fine work, left/right in 50s to get to the ballpark.
             if (gamepad1.dpad_up && !upWas) commandedRpm += RPM_STEP_FINE;

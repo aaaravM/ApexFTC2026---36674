@@ -400,8 +400,30 @@ public final class RobotConstants {
         public static final double RPM_TOLERANCE = 100.0;
         public static final double READY_STABLE_SEC = 0.15;
 
-        /** Number of velocity samples to average, to fight 28-counts/rev quantisation. */
+        /** Number of velocity samples to average, to fight 56-counts/rev quantisation. */
         public static final int RPM_SAMPLE_COUNT = 5;
+
+        /**
+         * Flag a fault when the two flywheel motors differ by more than this many RPM.
+         *
+         * <p>Both motors drive the same shaft, so they physically cannot disagree. A gap means one
+         * is dead, unplugged, or mounted the other way round with {@link #REVERSE_FLYWHEEL_2} set
+         * wrong -- in which case they are fighting each other and the averaged reading looks like
+         * a merely slow flywheel.
+         */
+        public static final double MOTOR_DISAGREE_RPM = 300.0;
+
+        /** Current above which, at low RPM, the wheel is treated as jammed. Stall is 9.2 A. */
+        public static final double STALL_AMPS = 7.0;
+
+        /**
+         * How long the jam condition must hold before it is reported.
+         *
+         * <p>High current at low RPM is also what a normal spin-up from zero looks like, and a
+         * ramp from 0 to 2500 RPM takes most of a second. Without a dwell the banner would appear
+         * on every single spin-up, which teaches the pit crew to ignore it.
+         */
+        public static final double JAM_DWELL_SEC = 1.5;
 
         /**
          * Safety clamp. Free speed is 6000 RPM, but the whole game lives in roughly
@@ -409,8 +431,21 @@ public final class RobotConstants {
          * exit speed. Keeping the clamp well above the useful band is fine; it exists to catch a
          * runaway ballistics solution, not to define the operating point.
          */
-        // Flywheel RPM. Motor max ~6000 RPM / 2:1 gearing = ~3000 flywheel RPM at best.
-        public static final double MAX_FLYWHEEL_RPM = 3000.0;
+        // Flywheel RPM. 2700, not 3000, and the difference is the whole point of the constant.
+        //
+        // 3000 flywheel RPM is 3000/60*56 = 2800 ticks/s, which is EXACTLY 100% of the motor's
+        // 6000 RPM free speed through the 2:1 reduction. No loaded motor reaches its free speed,
+        // so the old clamp permitted commanding a speed the flywheel can never attain.
+        //
+        // That is worse than it sounds, because Ballistics uses this value as its in-range test.
+        // A solution needing 2900 RPM was reported valid=true, the wheel settled at ~2650,
+        // isAtSpeed() never latched, and the fire gate stayed shut forever -- an autonomous
+        // waiting on that gate simply hangs, with telemetry reporting "SPINNING" and a valid
+        // solution side by side. The clamp protected nothing; it licensed the hang.
+        //
+        // 2700 is ~90% of free speed, a realistic loaded ceiling. MEASURE IT with T13 Stage 2 and
+        // put the measured number here: every "out of range" decision depends on it being honest.
+        public static final double MAX_FLYWHEEL_RPM = 2700.0;
 
         /**
          * Ramp the commanded RPM rather than stepping it. A step draws close to the motor's 9.2 A
@@ -421,80 +456,218 @@ public final class RobotConstants {
     }
 
     // ==========================================================================================
+    // 4b. FEEDER  (the kicker servo and the transfer belt)
+    // ==========================================================================================
+    public static final class Feed {
+
+        /**
+         * Kicker servo positions, 0..1. <b>TUNE THESE FIRST with T17</b>, and do it with the
+         * flywheel OFF -- a kicker that overtravels puts a servo horn into a 2700 RPM wheel.
+         *
+         * <p>HOME must be clear of the ball path so the transfer can walk the next ball into
+         * place. KICK must push one ball fully into the wheel and no further.
+         */
+        public static final double KICKER_HOME = 0.15;
+        public static final double KICKER_KICK = 0.55;
+
+        /**
+         * How long the kicker stays out, milliseconds.
+         *
+         * <p>Long enough for the ball to be taken by the wheel, short enough that the kicker is
+         * back before the next ball arrives. Too short and the ball is nudged rather than fed;
+         * too long and the kicker blocks the ball behind it. A goBILDA 300-degree torque servo
+         * crosses 0.4 of its range in roughly 150 ms unloaded, so 180 allows for the ball's drag.
+         */
+        public static final double KICK_MS = 180;
+
+        /**
+         * How long to wait after returning home before accepting the next shot.
+         *
+         * <p>This is not just servo travel: it is also the gap in which the flywheel recovers the
+         * speed the last ball took out of it, and in which the transfer walks the next ball into
+         * position. Keeping it here rather than in the autonomous means every shot gets the same
+         * interval whoever is calling.
+         */
+        public static final double RETURN_MS = 220;
+
+        /** Transfer belt power. Geared 1/6 overall; positive moves balls toward the shooter. */
+        public static final double TRANSFER_POWER = 1.0;
+    }
+
+    // ==========================================================================================
     // 5. TURRET
     // ==========================================================================================
     public static final class Turret {
         /**
-         * Encoder ticks per radian of turret rotation.
+         * The turret yaw axis.
          *
-         * <p>The turret motor is a goBILDA 5203-2402-0019 (19.2:1, 312 RPM), published as
-         * <b>537.7 PPR</b> at its output shaft. With an external reduction of {@code G} between
-         * that output shaft and turret rotation:
-         * <pre>
-         *   TICKS_PER_RAD = 537.7 * G / (2*pi) = 85.5777 * G
-         * </pre>
-         * <p><b>This team's turret is geared 3:13, so G = 13/3 = 4.3333</b>, giving the 370.84
-         * below. That also implies <b>6.47 ticks per degree</b>, <b>432 deg/s</b> of free slew
-         * (plenty -- the turret will never be the limiting factor) and <b>105 kg.cm</b> of holding
-         * torque. Full +/-170 deg of travel is 2201 ticks, about 4.1 turns of the motor output
-         * shaft, so route the turret wiring with a service loop or it will tear out.
+         * <p><b>There is no position sensor on this turret.</b> Two continuous-rotation servos
+         * drive one ring through a 4.333:1 reduction, and a CR servo has no feedback path out of
+         * it, so nothing reports where the turret is pointing. Every constant below exists because
+         * of that.
          *
-         * <p><b>Measure it rather than trusting the nameplate:</b> zero the encoder, rotate the
-         * turret exactly 90 degrees against a protractor, and check it reads about <b>582 ticks</b>.
-         * Measuring folds in belt slop and any miscounted teeth, and removes a place to make an
-         * arithmetic error.
+         * <p>The encoder constants that used to live here (TICKS_PER_RAD and a position PID) are
+         * gone rather than deprecated. Keeping a plausible-looking TICKS_PER_RAD around a turret
+         * with no encoder is how someone ends up tuning against a number that cannot be measured.
          *
-         * <p>At 4.33:1 the reduction sits just under the 5-8 band that would be ideal, and that
-         * matters for one specific reason: gearbox <b>backlash</b> reflects to the turret divided by
-         * G, so a lower G leaves more of it visible at the barrel. Backlash, not encoder resolution,
-         * will be this turret's accuracy floor. Prefer ONE clean external reduction over two, since
-         * every stage adds its own.
-         *
-         * <p>Note the previous placeholder here was 1200.0, which silently implied G=14.02 -- almost
-         * certainly not what you built. Also be aware the real accuracy limit is <b>backlash</b>,
-         * not encoder resolution, and each extra gear stage adds its own; prefer ONE clean external
-         * reduction over two. At G=5, full +/-170 deg of travel is 4.7 turns of the motor output
-         * shaft, so route the turret wiring with a service loop or it will tear out.
+         * <p>Backlash, not sensing, is this turret's ultimate accuracy floor: gearbox backlash
+         * reflects to the ring divided by the reduction, so at 4.333:1 a fair amount stays visible
+         * at the barrel. Prefer one clean external reduction over two, since every stage adds its
+         * own. And route the turret wiring with a service loop -- full travel is several turns of
+         * the servo output and it will tear out otherwise.
          */
-        // 982.82 = 1425.06 * (65/15) / (2*pi)
+        // ---- WHICH SERVOS ARE FITTED ---------------------------------------------------------
         //
-        // The turret motor is the goBILDA 5203 **117 RPM (50.9:1)** unit, whose encoder gives
-        // 1425.06 counts per output revolution -- NOT the 312 RPM (19.2:1) unit's 537.69. Through
-        // the 15:65 gear reduction (4.3333:1) that is 982.82 ticks per radian of turret rotation.
+        // false = two CONTINUOUS servos, turret1/turret2, which is what is on the robot today.
+        //         There is no position feedback of any kind, so Turret dead-reckons its angle by
+        //         integrating the rate it commanded and corrects the drift from vision whenever a
+        //         tag is in view.
         //
-        // NOTE (Nov 2026): the turret now runs on two continuous servos with NO encoder, so this
-        // value is currently unused. Kept for if an encoder is added back.
+        // true  = two goBILDA 5-Turn Dual Mode servos (2000-0025-0503, $49.99 each) in their
+        //         default POSITION mode. These close the loop INSIDE the servo against their own
+        //         potentiometer, so the turret knows where it is the moment it powers on.
         //
-        // CONFIRM ON THE ROBOT: zero the turret, rotate exactly 90 degrees against a protractor,
-        // and expect ~1544 ticks. Do it in both directions -- the difference is backlash.
-        public static final double TICKS_PER_RAD = 982.82;
+        // STRONGLY CONSIDER THE UPGRADE. It has the same speed and torque as the 25-3 servos
+        // already fitted (90 RPM at 4.8V, 110 oz-in), costs about $100 for the pair, and deletes
+        // dead reckoning, drift, homing and the whole "the turret cannot measure itself" problem
+        // in one purchase. No amount of software recovers absolute position on boot without a
+        // sensor, and a turret that has lost track of itself cannot even tell that it is about to
+        // tear out the camera wiring.
+        public static final boolean USE_POSITION_SERVOS = false;
 
-        /** Mechanical travel limits in radians, relative to "straight forward" = 0. */
+        /**
+         * Mechanical travel limits in radians, relative to "straight forward" = 0.
+         *
+         * <p>On the CR path these guard a dead-reckoned estimate, so they are only as good as the
+         * estimate. {@link #LIMIT_MARGIN_RAD} buys some slack; a limit switch would buy certainty.
+         *
+         * <p>Note for anyone pricing a potentiometer as the cheap fix: +/-170 degrees is 340
+         * degrees of travel and the REV-31-1155 pot spans only 270, so it cannot cover this range
+         * geared 1:1. Fitting one means cutting travel to about +/-130 degrees.
+         */
         public static final double MIN_ANGLE_RAD = Math.toRadians(-170);
         public static final double MAX_ANGLE_RAD = Math.toRadians(170);
 
-        /** Position PID, power per radian of error. TUNE ME. */
-        public static final double KP = 2.4;
-        public static final double KI = 0.0;
-        public static final double KD = 0.12;
+        /** Stop driving this far before a limit, to absorb dead-reckoning drift. */
+        public static final double LIMIT_MARGIN_RAD = Math.toRadians(10);
 
-        /** Static friction feedforward -- smallest power that makes the turret creep. TUNE ME. */
-        public static final double KS = 0.045;
+        // ---- CR servo PWM --------------------------------------------------------------------
+        //
+        // MEASURE NOTHING UNTIL THESE ARE SET. The SDK's default PWM range is 600-2400 us, so
+        // setPower(x) emits 1500 + 900x microseconds. The goBILDA Dual Mode servo's continuous
+        // band is 1000-2000 us, which it reaches at |power| = 0.556 -- so with the default range
+        // 44% of the command range does nothing at all, and any gain tuned against it is wrong by
+        // about 1.8x. Turret applies these via setPwmRange().
+        //
+        // Per-servo neutral trim also lives here: if one servo creeps at zero power, shift its
+        // range by a few microseconds rather than adding a software offset.
+        public static final double PWM_MIN_US = 1000;
+        public static final double PWM_MAX_US = 2000;
+
+        /** Found with T14: each servo alone must turn the turret the SAME way. */
+        public static final boolean REVERSE_SERVO_1 = false;
+        public static final boolean REVERSE_SERVO_2 = true;
+
+        // ---- Control -------------------------------------------------------------------------
 
         /**
-         * Feedforward that cancels robot rotation. When the chassis spins counter-clockwise at
-         * w rad/s, the turret must spin clockwise at w rad/s just to hold its field aim.
-         * Units: power per (rad/s). TUNE ME -- start at KV and adjust until the turret holds a
-         * field target while you spin the robot in place.
+         * Turret rate at full power, rad/s. <b>MEASURE THIS with T16</b> -- every gain below is
+         * expressed against it, and the 2.8 here is the nameplate estimate (about 160 deg/s), not
+         * a measurement.
          */
-        // Power per (rad/s) of chassis rotation. Turret top speed ~160 deg/s (2.8 rad/s) at full
-        // power -> 1 / 2.8 = 0.36. Calculated; adjust if the turret lags or overshoots while spinning.
-        public static final double KV = 0.36;
+        public static final double RATE_AT_FULL_RAD_S = 2.8;
 
-        /** Considered "on target" within this angular error. */
+        /** Clamp on commanded rate. No reason to exceed what the servos can actually do. */
+        public static final double MAX_RATE_RAD_S = 2.8;
+
+        /**
+         * Proportional gain, rad/s of turret rate per rad of error.
+         *
+         * <p>Expressed as a rate rather than a power because a CR servo is a velocity actuator;
+         * that also makes the rotation feedforward exact instead of a gain to tune, which is why
+         * the old KV constant is gone.
+         *
+         * <p>8.0 means a 10-degree error commands 80 deg/s and the output saturates past about 20
+         * degrees of error. TUNE ME, and tune it with {@link #MAX_POWER} still at its bring-up
+         * value.
+         */
+        public static final double KP_RATE = 8.0;
+
+        /**
+         * Smallest power that makes the turret actually move -- the static-friction floor.
+         *
+         * <p><b>MEASURE THIS with T16 before tuning KP_RATE.</b> Through a high-reduction servo
+         * gearbox static friction is large next to the servo's output, so a purely proportional
+         * loop parks a degree or two short of the setpoint and never arrives. Adding the floor is
+         * the standard fix for exactly that symptom.
+         *
+         * <p>0.08 assumes the PWM range above has been applied. The old 0.045 was measured, if at
+         * all, against the squashed default range and does not carry over.
+         */
+        public static final double KS = 0.08;
+
+        /**
+         * Rates below this are not worth breaking stiction for; command zero instead.
+         *
+         * <p>The rotation feedforward applies {@code -headingVelRad} even inside the error
+         * deadzone, and the Pinpoint's heading rate is never exactly zero -- IMU bias and noise
+         * give a few tenths of a degree per second on a parked robot. Without this gate the KS
+         * floor gets applied to that noise, holding both servos at their breakaway threshold with
+         * the sign flipping at loop rate: an audible buzz, wasted current, and a random walk in
+         * the dead-reckoned angle for most of a match.
+         *
+         * <p>2 deg/s is below any rotation worth tracking and comfortably above the noise.
+         */
+        public static final double MIN_RATE_RAD_S = Math.toRadians(2.0);
+
+        /** Considered "on target" within this angular error, and the P term's deadzone. */
         public static final double TOLERANCE_RAD = Math.toRadians(1.5);
 
-        public static final double MAX_POWER = 0.85;
+        /**
+         * Output clamp. <b>0.3 is the bring-up value and it is deliberate</b> -- the accepted
+         * order for a vision turret is: soft limits, then the friction floor, then KP with no
+         * derivative at reduced power, then confirm direction, and only then raise the ceiling.
+         * Raise toward 0.85 once it tracks without oscillating.
+         */
+        public static final double MAX_POWER = 0.3;
+
+        // ---- Vision as the position sensor ---------------------------------------------------
+
+        /**
+         * Prefer the camera-frame bearing error over the dead-reckoned one while vision is fresh.
+         *
+         * <p>Leave this true. The camera is bolted to the turret, so the target's bearing in the
+         * camera frame IS the aiming error, and servoing on it removes the drifting estimate from
+         * the aiming path entirely. Set it false only to test dead reckoning on its own.
+         */
+        public static final boolean PREFER_VISION_ERROR = true;
+
+        /** How long a vision sighting is trusted as the live error signal. */
+        public static final double VISION_FRESH_SEC = 0.15;
+
+        /** Weight given to each vision-derived absolute turret angle. */
+        public static final double VISION_CORRECT_ALPHA = 0.03;
+
+        /**
+         * Reject a vision-derived turret angle this far from the current estimate. A residual
+         * larger than the mechanical travel is a bad sighting or a bad field estimate, not a
+         * correction, and folding it in would throw the estimate somewhere the turret cannot be.
+         */
+        public static final double MAX_VISION_RESIDUAL_RAD = Math.toRadians(30);
+
+        // ---- Position-servo path (only read when USE_POSITION_SERVOS is true) ----------------
+
+        /** Servo position corresponding to turret angle 0. */
+        public static final double POS_SERVO_CENTRE = 0.5;
+
+        /**
+         * Radians of TURRET rotation per full 0..1 of servo position.
+         *
+         * <p>The 5-turn servo sweeps 1800 degrees over its full range; through the 4.333:1 turret
+         * reduction that is about 415 degrees of ring travel, hence 7.24 rad. Confirm on the robot
+         * by commanding 0.0 and 1.0 and measuring the ring with a protractor.
+         */
+        public static final double POS_SERVO_RAD_PER_UNIT = 7.24;
     }
 
     // ==========================================================================================
@@ -523,35 +696,50 @@ public final class RobotConstants {
          */
         public static final boolean MOUNTED_ON_TURRET = true;
 
-        /** Stream resolution. Lower = faster and less latency. 640x480 is a good AprilTag default. */
+        /**
+         * Stream resolution. <b>640x400, not 640x480</b>, and the distinction matters.
+         *
+         * <p>The OV9281 is a <b>16:10</b> sensor: 1280x800 native. 640x400 is an exact 2x2 bin of
+         * the full sensor, so it keeps the entire 70-degree horizontal field of view and
+         * {@link #FX} scales by exactly 0.5. A 4:3 mode like 640x480 cannot come from a 16:10
+         * sensor without cropping or anamorphic scaling, either of which changes the field of view
+         * by an amount nothing in this file would know about -- and {@link #fxAt} would then be
+         * quietly wrong, which means every computed range is quietly wrong.
+         *
+         * <p>Half resolution also quarters the pixels the Control Hub has to threshold, and all
+         * processing is on the Hub.
+         */
         public static final int WIDTH  = 640;
-        public static final int HEIGHT = 480;
+        public static final int HEIGHT = 400;
 
-        // ---- Lens intrinsics: Logitech C270 ---------------------------------------------------
+        // ---- Lens intrinsics: Arducam B0332 / OV9281 ------------------------------------------
         //
-        // These are NOT guesses. They were read out of the SDK's own built-in calibration table,
-        // RobotCore-12.0.0.aar -> res/xml/builtinwebcamcalibrations.xml:
+        // PROVISIONAL -- derived from the datasheet, not measured. Run tools/vision/calibrate.py
+        // and replace these with the result; expect FX in the 905-940 range at 1280 wide.
         //
-        //   <!-- Logitech HD Webcam C270, Calibrated by Noah Andrews, 2019.03.13 using 3DF Zephyr -->
-        //   <Camera vid="Logitech" pid="0x0825">
-        //       <Calibration size="640 480"
-        //                    focalLength="822.317f, 822.317f"
-        //                    principalPoint="319.495f, 242.502f"
-        //                    distortionCoefficients="-0.0449369, 1.17277, 0, 0, -3.63244, 0, 0, 0" />
-        //   </Camera>
+        // Arducam gives the B0332's M12 lens as 70 degrees HFOV, EFL 2.8 mm, on a 1/4" 1280x800
+        // sensor with 3 um square pixels. So
         //
-        // An earlier version of this file had FX = 622.0, which was a placeholder and 24% low. Since
-        // the ball tracker computes distance as FX * ballDiameter / (2 * radiusPx), focal length is
-        // directly proportional to every distance it reports.
+        //     FX = (width/2) / tan(HFOV/2) = 640 / tan(35 deg) = 914   at 1280 wide
+        //                                                      = 457   at 640 wide
+        //
+        // FX and FY are equal because the pixels are square, and the principal point is taken as
+        // the image centre. A real calibration will move all four a little.
+        //
+        // WHAT WAS HERE BEFORE, AND WHY IT WAS DANGEROUS: the Logitech C270's table values,
+        // FX = 822.317 at 640 wide. That is 1.80x the truth for this lens, and since every range
+        // in both the ball tracker and the AprilTag solver is directly proportional to focal
+        // length, it made every distance read 80% long -- with nothing erroring and the overlay
+        // still looking correct. The camera was swapped for the Arducam; these numbers were not.
 
-        /** Reference resolution these intrinsics were calibrated at. */
+        /** Reference resolution these intrinsics apply at. */
         public static final int CAL_WIDTH  = 640;
-        public static final int CAL_HEIGHT = 480;
+        public static final int CAL_HEIGHT = 400;
 
-        public static final double FX = 822.317;
-        public static final double FY = 822.317;
-        public static final double CX = 319.495;
-        public static final double CY = 242.502;
+        public static final double FX = 457.0;
+        public static final double FY = 457.0;
+        public static final double CX = 320.0;
+        public static final double CY = 200.0;
         /** Degrees the camera is tilted UP from level. Measure with a phone level app. */
         public static final double PITCH_DEG = 12.0;
 
@@ -638,6 +826,24 @@ public final class RobotConstants {
          * testing shows you are consistently low or high.
          */
         public static final double AIM_Z_BIAS_IN = 0.0;
+
+        /**
+         * Roughly where the HIVE sits before anybody has tipped it, field inches.
+         *
+         * <p>Used only to <b>pre-aim the turret open loop during init</b>, so it is already
+         * pointing near the target when vision starts looking. Vision takes over the instant it
+         * sees a cluster, so a few inches of error here costs nothing but a little slew.
+         *
+         * <p>It is emphatically <b>not</b> an aim point. The HIVE is bi-stable and relocates every
+         * time it tips, which is exactly why the whole vision architecture measures the target
+         * live instead of trusting a field constant. Never feed this to the ballistics.
+         *
+         * <p>CONFIRM THIS: it is taken from a comment in BasicCompAuto rather than measured. Read
+         * the real value off the Pedro visualiser, or off T4's reported field estimate with the
+         * robot at a known pose.
+         */
+        public static final double NOMINAL_FIELD_X = 22.7;
+        public static final double NOMINAL_FIELD_Y = 88.2;
 
         // ---- Tag centroid -> CELL opening centre -------------------------------------------
         // Every cluster member sits at (x, 7.1874, -5.622) inches from the cluster origin, with x

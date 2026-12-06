@@ -61,7 +61,14 @@ public class Shooter {
     private int sampleIndex;
     private boolean samplesFilled;
 
+    /** Filled by {@link #update()} once per loop; every getter is a pure read of these. */
+    private double avgRpm;
+    private double rpmPrimary;
+    private double rpmSecondary;
+    private long lastSampleNano = -1;
+
     private double atSpeedSinceSec = -1;
+    private double jammedSinceSec = -1;
     private long lastCommandNano;
 
     public Shooter(HardwareMap hardwareMap) {
@@ -109,6 +116,43 @@ public class Shooter {
      * are accelerating is how you brown out a Control Hub mid-match.
      */
     public void setTargetRpm(double rpm) {
+        // SELF-HEAL THE RUN MODE, rather than trusting callers to remember.
+        //
+        // idle() and setRawPower() both leave the motors in RUN_WITHOUT_ENCODER, where the Hub does
+        // not run its velocity loop at all -- setVelocity() is then silently ignored and the wheel
+        // sits at 0 RPM forever while isAtSpeed() keeps the fire gate shut. AimController hit this
+        // every match: aimingEnabled starts false, so loop 1 calls idle(), and the first time the
+        // operator enabled aim the flywheel never spun up.
+        //
+        // Restoring the mode here, where the damage would otherwise occur, makes the trap
+        // unreachable instead of documented. The PIDF is reapplied at the same time because
+        // changing run mode can revert the coefficients to the Hub's defaults.
+        boolean restored = false;
+        if (primary.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
+            primary.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            applyPidf(primary);
+            restored = true;
+        }
+        if (secondary != null && secondary.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
+            secondary.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            applyPidf(secondary);
+            restored = true;
+        }
+        if (restored) {
+            // SEED THE RAMP FROM THE WHEEL'S ACTUAL SPEED, or re-enabling aim brakes a coasting
+            // flywheel hard.
+            //
+            // idle() leaves commandedRpm at 0 and the wheel coasting -- deliberately, since it
+            // keeps the stored energy for 0.25 A. If the ramp then restarts from 0 while the wheel
+            // is physically at 2400 RPM, the first closed-loop command is a speed far BELOW the
+            // actual one, and the Hub's velocity loop answers a 2300 RPM overspeed with reverse
+            // duty: roughly 8 A of braking per motor, decelerating several times faster than the
+            // 4000 RPM/s ramp was ever meant to allow. The operator sees the wheel audibly dragged
+            // down and then spun back up every time they release and re-press the aim button.
+            update();
+            commandedRpm = Math.max(0, avgRpm);
+        }
+
         goalRpm = Range.clip(rpm, 0, RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
 
         long now = System.nanoTime();
@@ -165,17 +209,27 @@ public class Shooter {
     public double getCommandedRpm() { return commandedRpm; }
 
     /**
-     * Measured flywheel speed, RPM, averaged over the last
-     * {@link RobotConstants.Shoot#RPM_SAMPLE_COUNT} reads to fight 28-counts/rev quantisation.
+     * Take one speed sample. <b>Call this exactly once per loop</b>, before reading anything else.
      *
-     * <p>Each call takes a new sample, so call it once per loop.
+     * <p>This used to be folded into {@link #getCurrentRpm()}, which quietly broke the filter it
+     * was built to provide. {@code getRpmError()} calls {@code getCurrentRpm()}, and
+     * {@code isAtSpeed()} calls {@code getRpmError()}, so a single ordinary loop --
+     * {@code isReadyToFire()}, then {@code getReadinessText()}, then a telemetry read -- advanced
+     * the five-deep ring three or four times. The average meant to span five loops actually
+     * spanned about one, the 28-counts-per-rev quantisation came straight through, and READY
+     * chattered on and off at the tolerance boundary. It also cost three extra velocity reads over
+     * the hub's RS485 bus every loop.
+     *
+     * <p>So sampling happens here and nowhere else; every getter below is a pure reader.
      */
-    public double getCurrentRpm() {
-        double instant = readInstantRpm(primary);
-        if (secondary != null) {
-            // Average the pair. Ignoring the second motor would hide a dead or mis-wired one.
-            instant = (instant + readInstantRpm(secondary)) / 2.0;
-        }
+    public void update() {
+        rpmPrimary = readInstantRpm(primary);
+        rpmSecondary = secondary != null ? readInstantRpm(secondary) : rpmPrimary;
+
+        // Average the pair. Ignoring the second motor would hide a dead or mis-wired one -- but
+        // averaging alone would HALVE the reading rather than report the fault, so the
+        // disagreement is surfaced separately in getFaultText().
+        double instant = secondary != null ? (rpmPrimary + rpmSecondary) / 2.0 : rpmPrimary;
 
         rpmSamples[sampleIndex] = instant;
         sampleIndex = (sampleIndex + 1) % rpmSamples.length;
@@ -184,7 +238,76 @@ public class Shooter {
         int count = samplesFilled ? rpmSamples.length : Math.max(1, sampleIndex);
         double sum = 0;
         for (int i = 0; i < count; i++) sum += rpmSamples[i];
-        return sum / count;
+        avgRpm = sum / count;
+        lastSampleNano = System.nanoTime();
+    }
+
+    /**
+     * Measured flywheel speed, RPM, averaged over the last
+     * {@link RobotConstants.Shoot#RPM_SAMPLE_COUNT} samples to fight 56-counts/rev quantisation.
+     *
+     * <p>A pure read of whatever {@link #update()} last computed. Safe to call many times a loop.
+     */
+    public double getCurrentRpm() {
+        // Tolerate a caller that forgot update() -- but re-sample when the last sample is STALE,
+        // not merely when there has never been one.
+        //
+        // The first version latched a boolean, which was worse than the bug it was guarding
+        // against: the first read always happens on loop 1 with the wheel at 0 RPM, so the reading
+        // froze at ~0 for the rest of the OpMode. getRpmError() then returned the full target and
+        // isAtSpeed() could never latch -- and 0 RPM during spin-up looks plausible enough that it
+        // is harder to diagnose than the constant 0 the fallback existed to avoid. T5 and
+        // IntakeFlywheelTuner both hit exactly this.
+        if (lastSampleNano < 0 || (System.nanoTime() - lastSampleNano) / 1e9 > STALE_SAMPLE_SEC) {
+            update();
+        }
+        return avgRpm;
+    }
+
+    /**
+     * A sample older than this is refreshed on read. Comfortably longer than a 50 Hz loop, so a
+     * caller that does call {@link #update()} every loop never trips it and the once-per-loop
+     * invariant holds; short enough that a caller that forgot still sees live numbers.
+     */
+    private static final double STALE_SAMPLE_SEC = 0.1;
+
+    /** Primary and secondary flywheel speeds separately, for fault diagnosis. */
+    public double getPrimaryRpm()   { return rpmPrimary; }
+    public double getSecondaryRpm() { return rpmSecondary; }
+
+    /**
+     * Why the flywheel is not reaching its target, or null if nothing looks wrong.
+     *
+     * <p>Without this, both failures below present identically as "the flywheel just never gets
+     * there" -- which in an autonomous means an unbounded wait on {@link #isAtSpeed()} with no
+     * indication of why, and possibly a 9.2 A stall held for the rest of the match.
+     */
+    public String getFaultText() {
+        if (secondary != null
+                && Math.abs(rpmPrimary - rpmSecondary) > RobotConstants.Shoot.MOTOR_DISAGREE_RPM) {
+            // Both motors turn the same shaft, so they cannot genuinely differ. One is dead,
+            // unplugged, or mounted the other way round with REVERSE_FLYWHEEL_2 set wrong -- in
+            // which case they are actively fighting each other.
+            return String.format("FLYWHEELS DISAGREE %.0f vs %.0f rpm -- check REVERSE_FLYWHEEL_2",
+                    rpmPrimary, rpmSecondary);
+        }
+        // High current at low RPM also describes a perfectly normal spin-up from zero, so the
+        // condition has to HOLD before it means anything. A "JAMMED?" banner on every spin-up
+        // would train the pit crew to ignore the one time it is true.
+        boolean looksJammed = goalRpm > 0
+                && getCurrentAmps() > RobotConstants.Shoot.STALL_AMPS
+                && Math.abs(avgRpm) < goalRpm * 0.5;
+        double now = System.nanoTime() / 1e9;
+        if (!looksJammed) {
+            jammedSinceSec = -1;
+        } else {
+            if (jammedSinceSec < 0) jammedSinceSec = now;
+            if (now - jammedSinceSec >= RobotConstants.Shoot.JAM_DWELL_SEC) {
+                return String.format("JAMMED? %.1f A at only %.0f of %.0f rpm for %.1f s",
+                        getCurrentAmps(), avgRpm, goalRpm, now - jammedSinceSec);
+            }
+        }
+        return null;
     }
 
     /** One unaveraged read, in RPM. */
@@ -268,5 +391,9 @@ public class Shooter {
         samplesFilled = false;
         for (int i = 0; i < rpmSamples.length; i++) rpmSamples[i] = 0;
         atSpeedSinceSec = -1;
+        avgRpm = 0;
+        rpmPrimary = 0;
+        rpmSecondary = 0;
+        lastSampleNano = -1;
     }
 }

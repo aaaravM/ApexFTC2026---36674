@@ -67,7 +67,7 @@ public class T8_TurretTest extends OpMode {
 
     telemetry.addData("Mode", mode);
     telemetry.addData("Angle (deg)", "%.1f", Math.toDegrees(angle));
-    telemetry.addData("Encoder ticks", turret.getEncoderTicks());
+    telemetry.addData("Turret", turret.getStatusText());
     telemetry.addData("Limits (deg)", "%.0f .. %.0f",
         Math.toDegrees(RobotConstants.Turret.MIN_ANGLE_RAD),
         Math.toDegrees(RobotConstants.Turret.MAX_ANGLE_RAD));

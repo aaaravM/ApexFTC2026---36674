@@ -11,6 +11,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.Odometry;
+import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
@@ -62,6 +63,11 @@ public class HiveTracker {
     private boolean hasEstimate;
     private long lastSightingNano;
 
+    /** Frame-dedup state. See the guard in {@link #update}. */
+    private long lastFrameNano = -1;
+    private boolean sightingIsNew;
+    private long sightingCount;
+
     // Most recent raw sighting, for telemetry.
     private double lastRange, lastBearingDeg, lastElevationDeg;
     private int lastPercentFound;
@@ -71,10 +77,27 @@ public class HiveTracker {
     public HiveTracker(HardwareMap hardwareMap) {
         // The default tag library is already getCurrentGameTagLibrary(), which in SDK 12.0 returns
         // the BIOBUZZ tags and their cluster definitions. We do not need to supply it.
+        // THE INTRINSICS ARE NOT OPTIONAL, and leaving them out is a silent 26% range error.
+        //
+        // Without setLensIntrinsics the SDK falls back to a hardcoded default of
+        // fx = fy = 578.272, cx = 402.145, cy = 221.506 -- Logitech C920 values at 800x448. Our
+        // camera is an Arducam OV9281 whose fx at 640 wide is about 457. The tag solver recovers
+        // range from the tag's apparent size as range = fx * tagSize / pixelSize, so a focal
+        // length 578/457 = 1.265x too large reports every HIVE as 26.5% further away than it is.
+        //
+        // That error does not announce itself. The tag is still detected, the axes still draw on
+        // the preview, the bearing is still roughly right -- only the range is wrong, and it flows
+        // straight into HiveTracker's field estimate and from there into every ballistic solution.
+        // It would read as "the shooter is miscalibrated" for the rest of the season.
         aprilTag = new AprilTagProcessor.Builder()
                 .setDrawAxes(true)
                 .setDrawTagOutline(true)
                 .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
+                .setLensIntrinsics(
+                        RobotConstants.Camera.fxAt(RobotConstants.Camera.WIDTH),
+                        RobotConstants.Camera.fyAt(RobotConstants.Camera.HEIGHT),
+                        RobotConstants.Camera.cxAt(RobotConstants.Camera.WIDTH),
+                        RobotConstants.Camera.cyAt(RobotConstants.Camera.HEIGHT))
                 .build();
 
         // Decimation 2 keeps a useful frame rate while still seeing the cluster across the field.
@@ -131,7 +154,17 @@ public class HiveTracker {
      * @param odometry        already updated this loop
      * @param turretAngleRad  current turret angle; only used if the camera rides on the turret
      */
-    public void update(Odometry odometry, double turretAngleRad) {
+    /**
+     * Convenience overload for a stationary turret, or for test OpModes that do not track the
+     * turret's rate. Equivalent to passing a rate of zero, which disables the latency correction
+     * on the turret angle -- fine while the turret is not slewing, misleading while it is.
+     */
+    public void update(PoseSource odometry, double turretAngleRad) {
+        update(odometry, turretAngleRad, 0.0);
+    }
+
+    public void update(PoseSource odometry, double turretAngleRad, double turretRateRadPerSec) {
+        sightingIsNew = false;
         List<AprilTagDetection> detections = aprilTag.getDetections();
         detectionCount = detections.size();
 
@@ -147,8 +180,26 @@ public class HiveTracker {
             if (cluster.metadata == null || cluster.ftcPose == null) continue;
             if (cluster.percentClusterFound < RobotConstants.Hive.MIN_PERCENT_CLUSTER_FOUND) continue;
 
+            // REJECT THE OPPONENT'S HIVE.
+            //
+            // Without this the loop keeps whichever cluster has the highest percentClusterFound --
+            // not the nearest, and with no alliance check at all. The lens sees 70 degrees and both
+            // HIVEs can be in frame from a starting position, so a fully-visible far cluster beats
+            // a partly-occluded near one. The ballistics would then solve happily for a target
+            // 50-odd inches away at the wrong bearing, and in autonomous there is no driver to
+            // notice before all four POLLEN are gone.
+            //
+            // An explicit TARGET_CLUSTER_SHORT_NAME still wins when set, for bench testing against
+            // whichever cluster is to hand.
             String wanted = RobotConstants.Hive.TARGET_CLUSTER_SHORT_NAME;
-            if (wanted != null && !wanted.equals(cluster.metadata.shortName)) continue;
+            if (wanted != null) {
+                if (!wanted.equals(cluster.metadata.shortName)) continue;
+            } else {
+                BiobuzzTags.Cluster known = BiobuzzTags.byShortName(cluster.metadata.shortName);
+                // A name we do not recognise degrades to today's permissive behaviour rather than
+                // dropping everything, in case a Team Update renames a cluster.
+                if (known != null && known.alliance != RobotConstants.alliance) continue;
+            }
 
             // Prefer the sighting built from the most member tags -- its pose is the most stable.
             if (best == null || cluster.percentClusterFound > best.percentClusterFound) {
@@ -157,6 +208,29 @@ public class HiveTracker {
         }
 
         if (best == null) return;
+
+        // ACCEPT EACH CAMERA FRAME EXACTLY ONCE.
+        //
+        // AprilTagProcessorImpl.getDetections() is a bare field read -- the list is replaced only
+        // inside processFrame and never cleared -- so it keeps handing back the last frame's
+        // detections. The OpMode loop runs near 50 Hz while the tag pipeline at decimation 2
+        // manages about 15 fps on a Control Hub, so without this guard everything below runs two
+        // to four times per frame, and three separate things go wrong:
+        //
+        //   1. POSITION_FILTER_ALPHA of 0.35 becomes an effective 0.72 per frame (1 - 0.65^3), so
+        //      the filter silently retunes itself whenever loop time changes.
+        //   2. lastSightingNano is refreshed on every loop, so getEstimateAgeSec() measures loops
+        //      instead of frame age. If the stream stalls with tags in view -- a USB brownout, a
+        //      VisionPortal error -- the stale list persists, isSightingLive() never goes false,
+        //      and the turret keeps being handed a frozen bearing while telemetry reports READY.
+        //   3. The turret-angle correction in AimController compounds one measurement several
+        //      times over.
+        //
+        // T9 and T10 already guard this; the production class did not.
+        if (best.frameAcquisitionNanoTime == lastFrameNano) return;
+        lastFrameNano = best.frameAcquisitionNanoTime;
+        sightingIsNew = true;
+        sightingCount++;
 
         lastRange = best.ftcPose.range;
         lastBearingDeg = best.ftcPose.bearing;
@@ -176,15 +250,34 @@ public class HiveTracker {
         double horizontalRange = lastRange * Math.cos(elevation);
         double heightAboveCamera = lastRange * Math.sin(elevation);
 
+        // LATENCY-MATCH THE TURRET ANGLE, not just the chassis pose.
+        //
+        // The pose below is carefully interpolated to frameAcquisitionNanoTime, but the turret
+        // angle arrives as "the angle now" while `bearing` came from a frame 30-100 ms old. On a
+        // turret-mounted camera that mismatch is the dominant error, because the turret is the
+        // thing that is slewing: it counter-rotates continuously to hold a field bearing whenever
+        // the chassis turns. At 0.67 rad/s and 70 ms that is 2.7 degrees, which displaces a target
+        // at 100 in by 4.7 in; at full power it is 9.4 degrees and 16 in.
+        //
+        // And it is a BIAS in the slew direction, not noise, so POSITION_FILTER_ALPHA does not
+        // remove it -- it feeds the commanded azimuth, the dead-reckoning bridge, and the
+        // "absolute" turret-angle measurement derived from this estimate.
+        //
+        // Back-propagating by the commanded rate is enough; the latency is a few loops and the
+        // rate is already known exactly, since we chose it.
+        double latencySec = (System.nanoTime() - best.frameAcquisitionNanoTime) / 1e9;
+        if (latencySec < 0 || latencySec > 0.5) latencySec = 0;    // clock glitch, or a stale frame
+        double turretThen = turretAngleRad - turretRateRadPerSec * latencySec;
+
         double cameraYaw = Math.toRadians(RobotConstants.Camera.YAW_DEG);
-        if (RobotConstants.Camera.MOUNTED_ON_TURRET) cameraYaw += turretAngleRad;
+        if (RobotConstants.Camera.MOUNTED_ON_TURRET) cameraYaw += turretThen;
 
         double angleInRobotFrame = cameraYaw + bearing;
         // Lens position in the robot frame. On a turret, the lens orbits the pivot.
         double camX = RobotConstants.Camera.X_IN;
         double camY = RobotConstants.Camera.Y_IN;
         if (RobotConstants.Camera.MOUNTED_ON_TURRET) {
-            double tc = Math.cos(turretAngleRad), ts = Math.sin(turretAngleRad);
+            double tc = Math.cos(turretThen), ts = Math.sin(turretThen);
             camX = RobotConstants.Camera.TURRET_PIVOT_X_IN
                 + RobotConstants.Camera.X_IN * tc - RobotConstants.Camera.Y_IN * ts;
             camY = RobotConstants.Camera.TURRET_PIVOT_Y_IN
@@ -195,7 +288,7 @@ public class HiveTracker {
         double robotZ = RobotConstants.Camera.Z_IN + heightAboveCamera;
 
         // --- Robot frame -> field frame, using the pose from when the shutter opened ----------
-        Odometry.TimedPose then = odometry.getPoseAt(best.frameAcquisitionNanoTime);
+        PoseSource.TimedPose then = odometry.getPoseAt(best.frameAcquisitionNanoTime);
         double cos = Math.cos(then.headingRad);
         double sin = Math.sin(then.headingRad);
         double fieldX = then.x + robotX * cos - robotY * sin;
@@ -233,6 +326,26 @@ public class HiveTracker {
 
     /** True if the camera is seeing the target right now, as opposed to dead-reckoning it. */
     public boolean isSightingLive() { return getEstimateAgeSec() < 0.25; }
+
+    /**
+     * True only on the loop that first folded in a given camera frame.
+     *
+     * <p>Gate anything that should happen once per sighting on this, not on
+     * {@link #isSightingLive()}. "Live" is a 250 ms age window and stays true across several loops
+     * of the same frame, so using it to feed a controller re-asserts one measurement repeatedly
+     * and keeps the consumer's own freshness clock alive with stale data.
+     */
+    public boolean isNewSighting() { return sightingIsNew; }
+
+    /**
+     * {@code frameAcquisitionNanoTime} of the most recent accepted sighting -- when the shutter
+     * opened, in the {@code System.nanoTime()} base. Pass this as the measurement time so a
+     * consumer's freshness window measures the age of the <i>sighting</i>, not of the call.
+     */
+    public long getLastFrameNano() { return lastFrameNano; }
+
+    /** Increments once per accepted camera frame. */
+    public long getSightingCount() { return sightingCount; }
 
     public double getTargetFieldX() { return targetFieldX; }
     public double getTargetFieldY() { return targetFieldY; }

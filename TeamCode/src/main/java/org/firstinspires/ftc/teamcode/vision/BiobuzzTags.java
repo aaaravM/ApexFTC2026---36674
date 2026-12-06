@@ -96,6 +96,22 @@ public final class BiobuzzTags {
     }
 
     /** The cluster a tag ID belongs to, or null if the ID is not a BIOBUZZ CELL tag. */
+    /**
+     * The cluster with this {@code shortName}, or null if the name is not one we recognise.
+     *
+     * <p>Used to turn a detection's reported name back into something with an alliance attached,
+     * so vision can reject the opponent's HIVE. Returning null rather than throwing matters: an
+     * unrecognised name should degrade to "do not filter" rather than silently dropping every
+     * sighting if FIRST renames a cluster in a Team Update.
+     */
+    public static Cluster byShortName(String shortName) {
+        if (shortName == null) return null;
+        for (Cluster c : Cluster.values()) {
+            if (c.shortName.equalsIgnoreCase(shortName)) return c;
+        }
+        return null;
+    }
+
     public static Cluster clusterOf(int tagId) {
         for (Cluster c : Cluster.values()) {
             if (c.contains(tagId)) return c;

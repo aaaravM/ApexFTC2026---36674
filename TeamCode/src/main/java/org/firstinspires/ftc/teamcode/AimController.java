@@ -1,7 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
-import org.firstinspires.ftc.teamcode.subsystems.Odometry;
+import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
@@ -42,7 +42,7 @@ import org.firstinspires.ftc.teamcode.vision.HiveTracker;
  */
 public class AimController {
 
-    private final Odometry odometry;
+    private final PoseSource odometry;
     private final HiveTracker hiveTracker;
     private final Turret turret;
     private final Shooter shooter;
@@ -52,7 +52,7 @@ public class AimController {
     private boolean aimingEnabled;
     private BallType assumedBall = BallType.POLLEN;
 
-    public AimController(Odometry odometry, HiveTracker hiveTracker, Turret turret,
+    public AimController(PoseSource odometry, HiveTracker hiveTracker, Turret turret,
                          Shooter shooter, BallSorter ballSorter) {
         this.odometry = odometry;
         this.hiveTracker = hiveTracker;
@@ -74,9 +74,16 @@ public class AimController {
      * {@link BallSorter#update()} to have already run this loop.
      */
     public void update() {
+        // Sample the flywheel ONCE per loop. Every Shooter getter below is a pure read of this, so
+        // isAtSpeed(), getRpmError() and telemetry can all be called freely without disturbing the
+        // averaging window they depend on.
+        shooter.update();
+
         if (!aimingEnabled) {
-            turret.setTargetAngleRad(0);
-            turret.update(odometry.getHeadingVelRad());
+            // Release the turret servos rather than holding them at neutral. Two CR servos' real
+            // stop points never match, so at "zero power" they creep against each other, draw
+            // current, and corrupt the dead-reckoned angle while supposedly parked.
+            if (turret.isEnabled()) turret.stop();
             // idle(), not stop(): setVelocity(0) actively brakes the wheel despite FLOAT, throwing
             // away stored energy we would only have to pay to rebuild. Idle current is 0.25 A.
             shooter.idle();
@@ -84,6 +91,10 @@ public class AimController {
             solution.failReason = "auto-aim off";
             return;
         }
+
+        // Aiming just came on, or came back on: re-enable PWM before the first command. The angle
+        // estimate survives the disable because nothing coasts -- unlike a motor set to FLOAT.
+        if (!turret.isEnabled()) turret.enable();
 
         // Which ball are we about to fire? If the sensor sees nothing, keep the flywheel spun up
         // for whatever we last had loaded so the next ball does not wait for a spin-up.
@@ -118,13 +129,92 @@ public class AimController {
                 heading,
                 assumedBall);
 
+        // ---- AIM WHENEVER WE HAVE A TARGET; gate only the RPM on validity ------------------
+        //
+        // "Out of range" is a statement about the flywheel, not about where the target is. The
+        // azimuth and the camera-frame bearing are perfectly good aiming errors when the required
+        // RPM happens to exceed the shooter, and isReadyToFire() still refuses the shot.
+        //
+        // Withholding the aim was actively worse than useless: isVisionFresh() stays true for
+        // VISION_FRESH_SEC after the last feed, so the turret kept driving on the frozen error and
+        // then stepped discontinuously to a targetAngleRad last written at some earlier chassis
+        // heading. Crossing in and out of range therefore made the turret lunge and re-slew each
+        // time, which on a turret-mounted camera is also what loses the tag.
+        //
+        // solve() leaves fieldAzimuthRad and leadAngleRad at 0 on its early returns, so an invalid
+        // solution falls back to the straight bearing rather than trusting those fields.
+        double aimAzimuth, aimLead;
         if (solution.valid) {
-            turret.setTargetFieldAngleRad(solution.fieldAzimuthRad, heading);
+            aimAzimuth = solution.fieldAzimuthRad;
+            aimLead = solution.leadAngleRad;
             shooter.setTargetRpm(solution.flywheelRpm);
         } else {
-            // Out of range or unreachable: keep the wheel at the last good speed so we are ready
-            // the moment the driver moves back into range, but stop chasing an impossible angle.
+            aimAzimuth = Math.atan2(hiveTracker.getTargetFieldY() - muzzleFieldY,
+                                    hiveTracker.getTargetFieldX() - muzzleFieldX);
+            aimLead = 0;
+            // Hold the last good speed so we are ready the moment we are back in range.
             shooter.setTargetRpm(shooter.getTargetRpm());
+        }
+        turret.setTargetFieldAngleRad(aimAzimuth, heading);
+
+        // ---- Vision closes the turret loop, and also measures the turret -------------------
+        //
+        // The camera is bolted to the turret, so the target's bearing in the CAMERA frame is
+        // already the aiming error -- no turret angle needed. Handing that to the turret takes the
+        // dead-reckoned estimate out of the aiming path, which matters because the estimate is the
+        // one number on this robot with no sensor behind it.
+        //
+        // ONCE PER CAMERA FRAME, not once per loop. isSightingLive() is a 250 ms age window and
+        // stays true across several loops of the same detection, so gating on it re-asserted one
+        // measurement repeatedly, kept the turret's own freshness watchdog alive with stale data,
+        // and compounded a single correctAngleFromVision measurement three or four times over.
+        if (hiveTracker.isNewSighting()) {
+            // ftcPose.bearing is positive when the target is to our LEFT, the same sign as a CCW
+            // turret rotation, so it passes through unflipped. The lead is ADDED because
+            // leadAngleRad is (virtual - actual) and the bearing points at the actual target:
+            // rotate by the bearing to reach the target, then by the lead to reach the virtual one
+            // we must shoot at. It is zero on a stationary robot, which is how the autonomous
+            // shoots, so verify its sign while driving rather than parked.
+            double bearing = Math.toRadians(hiveTracker.getLastBearingDeg());
+            turret.setVisionError(bearing + aimLead, hiveTracker.getLastFrameNano());
+
+            // And run the relation backwards to measure the turret itself: the target's bearing
+            // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed
+            // mount yaw, is where the turret is pointing.
+            //
+            // This must be the exact inverse of HiveTracker's forward transform or it injects a
+            // bias on every loop of every slew. Two terms are easy to drop and both matter: the
+            // lens ORBITS the turret axis, so the bearing has to be taken from the lens position
+            // rather than the robot origin, and Camera.YAW_DEG is part of cameraYaw there too.
+            // With the current mount (YAW 0, pivot at the origin, Y_IN 0) the orbit term vanishes
+            // when the target is centred, but it reaches ~1.6 deg at 100 in and ~3.7 deg at 40 in
+            // with the tag at the edge of frame.
+            double turretNow = turret.getAngleRad();
+            double camXr = RobotConstants.Camera.X_IN;
+            double camYr = RobotConstants.Camera.Y_IN;
+            if (RobotConstants.Camera.MOUNTED_ON_TURRET) {
+                double tc = Math.cos(turretNow), ts = Math.sin(turretNow);
+                camXr = RobotConstants.Camera.TURRET_PIVOT_X_IN
+                        + RobotConstants.Camera.X_IN * tc - RobotConstants.Camera.Y_IN * ts;
+                camYr = RobotConstants.Camera.TURRET_PIVOT_Y_IN
+                        + RobotConstants.Camera.X_IN * ts + RobotConstants.Camera.Y_IN * tc;
+            }
+            // Lens position in FIELD coordinates.
+            double lensFieldX = odometry.getX() + camXr * cos - camYr * sin;
+            double lensFieldY = odometry.getY() + camXr * sin + camYr * cos;
+
+            double bearingFromLens = Ballistics.wrapRad(
+                    Math.atan2(hiveTracker.getTargetFieldY() - lensFieldY,
+                               hiveTracker.getTargetFieldX() - lensFieldX) - heading);
+
+            // HONEST LIMIT: the stored field estimate was itself built using a turret angle, so
+            // this bounds the drift rather than establishing truth. It converges while the initial
+            // zero is roughly right and the HIVE is in view; it cannot recover a turret that is
+            // already lost. Only a sensor does that -- see Turret.USE_POSITION_SERVOS.
+            turret.correctAngleFromVision(
+                    Ballistics.wrapRad(bearingFromLens - bearing
+                            - Math.toRadians(RobotConstants.Camera.YAW_DEG)),
+                    RobotConstants.Turret.VISION_CORRECT_ALPHA);
         }
 
         turret.update(odometry.getHeadingVelRad());
@@ -149,7 +239,14 @@ public class AimController {
         if (!hiveTracker.hasTarget()) return "NO TARGET";
         if (!solution.valid) return "NO SOLUTION: " + solution.failReason;
         if (!turret.isOnTarget()) return String.format("TURRET %+.1f deg", turret.getErrorDeg());
-        if (!shooter.isAtSpeed()) return String.format("SPINNING %+.0f rpm", shooter.getRpmError());
+        if (!shooter.isAtSpeed()) {
+            // Say WHY it is not at speed when the shooter knows. "SPINNING" forever and "jammed"
+            // or "the second flywheel is wired backwards" look identical otherwise, and in an
+            // autonomous the difference is a lost match versus a two-minute fix.
+            String fault = shooter.getFaultText();
+            if (fault != null) return fault;
+            return String.format("SPINNING %+.0f rpm", shooter.getRpmError());
+        }
         return "READY";
     }
 

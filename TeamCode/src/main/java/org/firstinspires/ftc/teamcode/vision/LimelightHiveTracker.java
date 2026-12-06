@@ -9,6 +9,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Position;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.PedroOdometry;
+import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 
 import java.util.List;
 
@@ -181,7 +182,7 @@ public class LimelightHiveTracker {
                 + result.getTargetingLatency();
         long frameNano = System.nanoTime() - (long) (lastLatencyMs * 1e6);
 
-        PedroOdometry.TimedPose then = odometry.getPoseAt(frameNano);
+        PoseSource.TimedPose then = odometry.getPoseAt(frameNano);
         double hCos = Math.cos(then.headingRad);
         double hSin = Math.sin(then.headingRad);
         double fieldX = then.x + robotX * hCos - robotY * hSin;

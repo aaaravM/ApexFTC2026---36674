@@ -40,22 +40,10 @@ import java.util.Deque;
  *       A robot that is being carried during init gets a bad IMU bias for the whole match.</li>
  * </ul>
  */
-public class Odometry {
-
-    /** A pose plus the timestamp it was true at. */
-    public static final class TimedPose {
-        public final long nanoTime;
-        public final double x, y, headingRad;
-        TimedPose(long nanoTime, double x, double y, double headingRad) {
-            this.nanoTime = nanoTime;
-            this.x = x;
-            this.y = y;
-            this.headingRad = headingRad;
-        }
-    }
+public class Odometry implements PoseSource {
 
     private final GoBildaPinpointDriver pinpoint;
-    private final Deque<TimedPose> history = new ArrayDeque<>();
+    private final Deque<PoseSource.TimedPose> history = new ArrayDeque<>();
 
     private double x, y, headingRad;
     private double rawVelX, rawVelY, headingVelRad;
@@ -109,7 +97,7 @@ public class Odometry {
         rawVelY = pinpoint.getVelY(DistanceUnit.INCH);
         headingVelRad = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
 
-        history.addLast(new TimedPose(lastUpdateNano, x, y, headingRad));
+        history.addLast(new PoseSource.TimedPose(lastUpdateNano, x, y, headingRad));
         long cutoff = lastUpdateNano - (long) (RobotConstants.Odo.POSE_HISTORY_SECONDS * 1e9);
         while (!history.isEmpty() && history.peekFirst().nanoTime < cutoff) {
             history.removeFirst();
@@ -205,19 +193,19 @@ public class Odometry {
      * @param nanoTime a {@link System#nanoTime()} value
      * @return the interpolated pose, or the oldest/newest we have if the time is out of range
      */
-    public TimedPose getPoseAt(long nanoTime) {
-        if (history.isEmpty()) return new TimedPose(nanoTime, x, y, headingRad);
+    public PoseSource.TimedPose getPoseAt(long nanoTime) {
+        if (history.isEmpty()) return new PoseSource.TimedPose(nanoTime, x, y, headingRad);
         if (nanoTime >= history.peekLast().nanoTime) return history.peekLast();
         if (nanoTime <= history.peekFirst().nanoTime) return history.peekFirst();
 
-        TimedPose previous = history.peekFirst();
-        for (TimedPose p : history) {
+        PoseSource.TimedPose previous = history.peekFirst();
+        for (PoseSource.TimedPose p : history) {
             if (p.nanoTime >= nanoTime) {
                 double span = p.nanoTime - previous.nanoTime;
                 double fraction = span <= 0 ? 0 : (nanoTime - previous.nanoTime) / span;
                 // Interpolate heading the short way round so we never blend across the +/-pi seam.
                 double dHeading = wrap(p.headingRad - previous.headingRad);
-                return new TimedPose(nanoTime,
+                return new PoseSource.TimedPose(nanoTime,
                         previous.x + (p.x - previous.x) * fraction,
                         previous.y + (p.y - previous.y) * fraction,
                         wrap(previous.headingRad + dHeading * fraction));

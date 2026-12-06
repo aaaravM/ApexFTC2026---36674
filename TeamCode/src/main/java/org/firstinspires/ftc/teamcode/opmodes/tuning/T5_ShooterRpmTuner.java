@@ -79,6 +79,11 @@ public class T5_ShooterRpmTuner extends LinearOpMode {
         boolean aWas = false, xWas = false;
 
         while (opModeIsActive()) {
+            // Sample the flywheel ONCE per loop. Every Shooter getter is a pure read of what
+            // this computes; without it getCurrentRpm() showed 0 while the wheel physically
+            // spun, and this is the OpMode that measures BallType.transferEfficiency.
+            shooter.update();
+
             // Fine: dpad up/down, 1 rpm. Coarse: dpad left/right, 100 rpm, so you can still get
             // from 0 to 3000 without 3000 keypresses.
             if (gamepad1.dpad_up && !upWas) commandedRpm += RPM_STEP_FINE;
