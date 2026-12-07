@@ -649,6 +649,16 @@ public final class RobotConstants {
         public static final double VISION_CORRECT_ALPHA = 0.03;
 
         /**
+         * Half-width of the sweep used to find the HIVE when there is no sighting.
+         *
+         * <p>Centred on the last place the target was believed to be, so a narrow arc beats
+         * crossing the whole travel. 45 degrees each way covers a badly-set turret zero or a
+         * pre-aim built on an approximate HIVE position, while still re-crossing the target about
+         * twice a second at the bring-up power.
+         */
+        public static final double SEARCH_ARC_RAD = Math.toRadians(45);
+
+        /**
          * Reject a vision-derived turret angle this far from the current estimate. A residual
          * larger than the mechanical travel is a bad sighting or a bad field estimate, not a
          * correction, and folding it in would throw the estimate somewhere the turret cannot be.

@@ -1,5 +1,6 @@
 package org.firstinspires.ftc.teamcode.opmodes.autos;
 
+import com.pedropathing.api.PoseFactory;
 import com.pedropathing.follower.Follower;
 import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.Scheduler;
@@ -98,13 +99,43 @@ public abstract class TipAuto extends OpMode {
     /** Where the robot is placed, and where it shoots from without moving. */
     protected abstract Pose startPose();
 
-    /** Clear of the HIVE footprint and across the LEAVE line. */
-    protected abstract Pose clearPose();
-
-    /** Final parking spot. */
-    protected abstract Pose parkPose();
-
     protected abstract RobotConstants.Alliance alliance();
+
+    /**
+     * How far to strafe, in field inches along Y, to clear the HIVE footprint and cross the LEAVE
+     * line. Positive is field +Y. Sign flips between alliances.
+     */
+    protected abstract double clearOffsetYIn();
+
+    /**
+     * Clear of the HIVE footprint and across the LEAVE line.
+     *
+     * <p>DERIVED from {@link #startPose()} rather than written as its own field coordinate, and
+     * that is deliberate: the start pose is measured, so anything expressed relative to it
+     * inherits that measurement instead of adding a second guess. An earlier version had absolute
+     * coordinates here that nobody had driven, which is exactly the kind of number that looks
+     * authoritative and puts the robot in a wall.
+     *
+     * <p>Only Y changes, so X stays at whatever clearance from the wall the start pose already
+     * has. An 18 in robot's centre must stay 9 in from any wall, and a pure Y move cannot violate
+     * that if the start pose does not.
+     *
+     * <p>Override it if you measure something better off the Pedro visualiser.
+     */
+    protected Pose clearPose() {
+        return POSES.of(startPose().x(), startPose().y() + clearOffsetYIn(),
+                Math.toDegrees(startPose().heading()));
+    }
+
+    /**
+     * Final parking spot. Defaults to driving back to the start pose, which for both alliances is
+     * inside the parking zone the robot was placed in. Override if you want to park elsewhere.
+     */
+    protected Pose parkPose() {
+        return startPose();
+    }
+
+    protected static final PoseFactory POSES = PoseFactory.degrees();
 
     // ==============================================================================================
     // Budget. Tunable, but the sum must stay under 30 s with margin.
@@ -194,6 +225,11 @@ public abstract class TipAuto extends OpMode {
         double dy = RobotConstants.Hive.NOMINAL_FIELD_Y - startPose().y();
         turret.setTargetFieldAngleRad(Math.atan2(dy, dx), startPose().heading());
 
+        // Centre the search sweep on that pre-aim, so if the HIVE is not in frame at START the
+        // turret hunts around where it should be instead of around turret zero. This is what makes
+        // an approximate NOMINAL_FIELD_X/Y good enough: it only has to get the search started.
+        aim.setSearchCentreRad(Math.toRadians(turret.getTargetAngleDeg()));
+
         // We fire POLLEN in auto: the pre-loads are POLLEN and the colour sensor cannot see into
         // the hopper before anything has moved. Saying so lets the flywheel spin to the right
         // speed during init instead of waiting for a reading after START.
@@ -233,7 +269,9 @@ public abstract class TipAuto extends OpMode {
         telemetry.addData(" 3 HIVE seen", hiveTracker.hasTarget()
                 ? String.format("YES  %s  %.0f in", hiveTracker.getLastClusterName(),
                         hiveTracker.getLastRange())
-                : "NO -- WILL NOT FIRE. No range means no RPM. LEAVE+PARK only (8 pts).");
+                : aim.isSearching()
+                        ? "searching... turret is sweeping to find it"
+                        : "NO -- nothing fires until it is seen. Check the camera.");
         telemetry.addData(" 4 flywheel", shooter.getTargetRpm() > 0
                 ? String.format("%.0f / %.0f rpm  %s", shooter.getCurrentRpm(),
                         shooter.getTargetRpm(), shooter.isAtSpeed() ? "READY" : "spinning up")

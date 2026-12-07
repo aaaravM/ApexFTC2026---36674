@@ -52,6 +52,12 @@ public class AimController {
     private boolean aimingEnabled;
     private BallType assumedBall = BallType.POLLEN;
 
+    /** Search state, for finding the HIVE when no sighting is available. */
+    private boolean searchEnabled = true;
+    private boolean searching;
+    private int searchDir = 1;
+    private double searchCentreRad;
+
     public AimController(PoseSource odometry, HiveTracker hiveTracker, Turret turret,
                          Shooter shooter, BallSorter ballSorter) {
         this.odometry = odometry;
@@ -105,11 +111,36 @@ public class AimController {
             solution = new Ballistics.Solution();
             solution.failReason = String.format("no HIVE target (%.1fs stale)",
                     hiveTracker.getEstimateAgeSec());
-            // Hold the last turret angle rather than snapping to zero -- the target is probably
-            // about to come back into view roughly where it was.
+
+            // SWEEP TO FIND IT, rather than staring at empty floor.
+            //
+            // Without this, a turret pointed even slightly wrong never recovers: no sighting means
+            // no range, which means no ballistic solution, which means no RPM is ever commanded
+            // and the fire gate never opens. In a 30-second autonomous that is the difference
+            // between 28 points and 8, and the cause can be as small as the turret having been
+            // left a few degrees off before INIT -- which, with no position sensor, is entirely
+            // possible and entirely invisible.
+            //
+            // The sweep is centred on wherever we last had reason to believe the target was: the
+            // open-loop pre-aim at init, or the last good aim. The HIVE does not move far, so a
+            // narrow arc finds it faster than crossing the whole travel, and the camera rides the
+            // turret so sweeping IS searching.
+            if (searchEnabled) {
+                double here = turret.getAngleRad();
+                double lo = searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD;
+                double hi = searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD;
+                if (here >= hi - RobotConstants.Turret.TOLERANCE_RAD) searchDir = -1;
+                if (here <= lo + RobotConstants.Turret.TOLERANCE_RAD) searchDir = +1;
+                turret.setTargetAngleRad(searchDir > 0 ? hi : lo);
+                searching = true;
+            }
+
             turret.update(odometry.getHeadingVelRad());
             return;
         }
+        searching = false;
+        // Remember where the target actually was, so a later dropout searches near it.
+        searchCentreRad = turret.getAngleRad();
 
         // Muzzle position in field coordinates. The muzzle is offset from the tracking point, and
         // at typical turret offsets that is a couple of degrees of aim at mid-range -- worth doing.
@@ -249,6 +280,19 @@ public class AimController {
         }
         return "READY";
     }
+
+    /**
+     * Where to centre the search sweep, radians in the ROBOT frame. Set this to the open-loop
+     * pre-aim at init so the first search starts near where the HIVE should be rather than at
+     * turret zero.
+     */
+    public void setSearchCentreRad(double angleRad) { searchCentreRad = angleRad; }
+
+    /** Turn the search sweep off, e.g. while bench-testing the turret by hand. */
+    public void setSearchEnabled(boolean enabled) { searchEnabled = enabled; }
+
+    /** True while sweeping to look for the HIVE rather than tracking it. */
+    public boolean isSearching() { return searching; }
 
     public Ballistics.Solution getSolution() { return solution; }
 
