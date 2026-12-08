@@ -545,8 +545,12 @@ public final class RobotConstants {
         /**
          * A volley stops after this long even if fewer dips were counted. Balls fed back-to-back
          * can merge into one long dip and be under-counted, so this is the real stop in that case.
+         *
+         * <p>Measured 2026-12-07 in T17: holding RT emptied all 4 balls in 0.9 s, while the dip
+         * count only reached 2, so a 2.5 s volley ran 1.6 s on an empty robot. 1.5 s still leaves
+         * a wide margin over 0.9 s.
          */
-        public static final double VOLLEY_MAX_MS = 2500;
+        public static final double VOLLEY_MAX_MS = 1500;
 
         /**
          * Intake direction for feeding. TRUE since 2026-12-07: in T17 the intake ran away from the
