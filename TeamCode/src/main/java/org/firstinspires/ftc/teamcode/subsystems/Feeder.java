@@ -76,6 +76,12 @@ public class Feeder {
     private String lastBurstEnd = "-";
     private boolean rapidRequested;
     private boolean dipArmed = true;
+    private boolean volleyActive;
+    private boolean volleyFeeding;
+    private int volleyTarget;
+    private long volleyFeedStartNano;
+    private long volleyLastShotNano = -1;
+    private boolean rapidIsVolley;
 
     // Start as the committed constants. Only T17 changes them, so it can fire through this real
     // state machine with positions that have not been written into RobotConstants yet.
@@ -224,7 +230,39 @@ public class Feeder {
      */
     public void setRapidFire(boolean on) { rapidRequested = on && kicker == null; }
 
+    /** True while the intake + transfer are feeding continuously (hold or volley). */
     public boolean isRapidFiring() { return state == State.RAPID; }
+
+    /**
+     * One-click volley: wait until the flywheel is READY, then run intake + transfer continuously
+     * until {@code balls} flywheel dips have been counted (plus {@link RobotConstants.Feed#AFTER_LAST_MS}
+     * so the last one clears), or {@link RobotConstants.Feed#VOLLEY_MAX_MS} has passed. This is the
+     * team's Shoot4Auto sequence. Belt mode only; needs the Shooter passed to the constructor.
+     */
+    public void startVolley(int balls) {
+        if (kicker != null || balls <= 0) return;
+        volleyActive = true;
+        volleyFeeding = false;
+        volleyTarget = shotsFired + balls;
+        volleyLastShotNano = -1;
+    }
+
+    public boolean isVolleyActive() { return volleyActive; }
+
+    /** True once the volley is feeding (it waits for READY first). */
+    public boolean isVolleyFeeding() { return volleyActive && volleyFeeding; }
+
+    private void endVolley(String why) {
+        volleyActive = false;
+        volleyFeeding = false;
+        lastBurstEnd = why;
+    }
+
+    /** Intake alone, by hand: + = in, - = out. Ignored while feeding for a shot. */
+    public void manualIntake(double power) {
+        if (busy() || intake == null) return;
+        intake.setPower(power);
+    }
 
     /** Queue exactly one ball. Safe to call repeatedly; each call adds one. */
     public void requestShot() { queued++; }
@@ -236,6 +274,7 @@ public class Feeder {
     public void cancelQueued() {
         queued = 0;
         rapidRequested = false;
+        if (volleyActive) endVolley("stopped");
         if (state != State.IDLE) {
             if (kicker != null) {
                 kicker.setPosition(homePos);
@@ -254,20 +293,61 @@ public class Feeder {
     public void resetCount() { shotsFired = 0; }
 
     /** True when the kicker is home (or the belt burst is over) and nothing is waiting to fire. */
-    public boolean isIdle() { return state == State.IDLE && queued == 0; }
+    public boolean isIdle() { return state == State.IDLE && queued == 0 && !volleyActive; }
 
     /** Advance the state machine. Call once per loop. */
     public void update() {
-        double elapsedMs = (System.nanoTime() - stateEnteredNano) / 1e6;
+        long now = System.nanoTime();
+
+        // ---- Continuous feeding (hold or volley) takes over AT ONCE, from any state. ----
+        // No waiting for a single-shot burst or RETURN_MS to finish: that wait is what made the
+        // third ball late in the first rapid-fire test (2026-12-07).
+        if (volleyActive && !volleyFeeding
+                && (shooter == null || shooter.getTargetRpm() <= 0 || shooter.isAtSpeed())) {
+            volleyFeeding = true;
+            volleyFeedStartNano = now;
+        }
+        boolean wantFeed = kicker == null && (rapidRequested || (volleyActive && volleyFeeding));
+        if (wantFeed) {
+            rapidIsVolley = volleyActive && !rapidRequested;
+            if (state != State.RAPID) {
+                queued = 0;
+                setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
+                dipArmed = true;
+                state = State.RAPID;
+                stateEnteredNano = now;
+            }
+            countDip();
+            if (volleyActive) {
+                if (shotsFired >= volleyTarget && volleyLastShotNano < 0) volleyLastShotNano = now;
+                if (volleyLastShotNano >= 0
+                        && (now - volleyLastShotNano) / 1e6 >= RobotConstants.Feed.AFTER_LAST_MS) {
+                    endVolley(String.format("volley: all balls in %.1f s",
+                            (now - volleyFeedStartNano) / 1e9));
+                } else if ((now - volleyFeedStartNano) / 1e6 >= RobotConstants.Feed.VOLLEY_MAX_MS) {
+                    endVolley(String.format("volley: time limit %.1f s",
+                            RobotConstants.Feed.VOLLEY_MAX_MS / 1000));
+                }
+            }
+            if (rapidRequested || volleyActive) return;
+        }
+        if (state == State.RAPID) {
+            // Feeding just ended. Stop immediately; BRAKE holds whatever is left.
+            setFeed(0, 0);
+            // A volley wrote its own reason in endVolley(); a hold did not.
+            if (!rapidIsVolley) {
+                lastBurstEnd = String.format("held RT for %.1f s", (now - stateEnteredNano) / 1e9);
+            }
+            state = State.IDLE;
+            stateEnteredNano = now;
+            return;
+        }
+
+        double elapsedMs = (now - stateEnteredNano) / 1e6;
 
         switch (state) {
             case IDLE:
-                if (rapidRequested && queued == 0) {
-                    setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
-                    dipArmed = true;
-                    state = State.RAPID;
-                    stateEnteredNano = System.nanoTime();
-                } else if (queued > 0) {
+                if (queued > 0) {
                     queued--;
                     if (kicker != null) {
                         kicker.setPosition(kickPos);
@@ -308,23 +388,7 @@ public class Feeder {
             }
 
             case RAPID:
-                // Count each dip once, re-arming when the wheel recovers (Shoot4Auto's method).
-                if (shooter != null && shooter.getTargetRpm() > 0) {
-                    double drop = shooter.getTargetRpm() - shooter.getCurrentRpm();
-                    if (dipArmed && drop > RobotConstants.Feed.DIP_RPM) {
-                        shotsFired++;
-                        dipArmed = false;
-                    } else if (!dipArmed && drop < RobotConstants.Feed.REARM_RPM) {
-                        dipArmed = true;
-                    }
-                }
-                if (!rapidRequested) {
-                    setFeed(0, 0);   // BRAKE holds whatever is left
-                    lastBurstEnd = String.format("rapid fire, %.1f s", elapsedMs / 1000);
-                    state = State.RETURNING;
-                    stateEnteredNano = System.nanoTime();
-                }
-                break;
+                break;   // handled above
 
             case RETURNING:
                 if (elapsedMs >= RobotConstants.Feed.RETURN_MS) {
@@ -332,6 +396,18 @@ public class Feeder {
                     stateEnteredNano = System.nanoTime();
                 }
                 break;
+        }
+    }
+
+    /** Continuous feeding: count each dip once, re-arming when the wheel recovers (Shoot4Auto). */
+    private void countDip() {
+        if (shooter == null || shooter.getTargetRpm() <= 0) return;
+        double drop = shooter.getTargetRpm() - shooter.getCurrentRpm();
+        if (dipArmed && drop > RobotConstants.Feed.DIP_RPM) {
+            shotsFired++;
+            dipArmed = false;
+        } else if (!dipArmed && drop < RobotConstants.Feed.REARM_RPM) {
+            dipArmed = true;
         }
     }
 

@@ -7,33 +7,29 @@ import com.qualcomm.robotcore.hardware.Servo;
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Intake;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 
 /**
- * Proves the one-ball-at-a-time feed the autonomous depends on.
+ * Tests the feed and compares two ways of shooting.
  *
  * <h2>BELT MODE -- the robot as it is today</h2>
  * The robot has no kicker (none in the 2026-12-07 configuration, and confirmed by the team), so
- * this OpMode runs {@link #runBeltMode} whenever no "kicker" is configured. There, one shot is one
- * burst of the transfer belt, and the only thing to tune is how long that burst is:
- * {@code RobotConstants.Feed.FEED_PULSE_MS}.
+ * this OpMode runs {@link #runBeltMode} whenever no "kicker" is configured. Shooting runs the
+ * intake and transfer continuously at full power with no pauses, the team's way: one-ball bursts
+ * sent two balls at a time on this robot, and the team wants every ball out as fast as possible.
  *
- * <p>The flywheel is ON in belt mode, because a ball pushed into a stopped wheel just jams against
- * it and proves nothing. Balls are launched: aim the robot at a wall or net.
- *
- * <p>Buttons follow the team's ApexTeleOp where they overlap (A/Cross flywheel, d-pad RPM,
- * R1/L1 feed, B/Circle stop), and feeding runs the intake WITH the transfer, as the team's code
- * does. The transfer alone at low power did not move the balls.
+ * <p>The flywheel is ON in belt mode. Balls are launched: aim the robot at a wall or net.
  * <pre>
- *   A  (Cross)        flywheel on / off              (starts at 2350 rpm, the team's speed)
- *   dpad up/down      flywheel RPM +/- 50
- *   hold RB  (R1)     intake + transfer forward, full power  -- load balls
- *   hold LB  (L1)     intake + transfer backward             -- clear a jam
- *   tap RT  (R2)      FIRE ONE BALL (only when the screen says READY)
- *   hold RT (R2)      RAPID FIRE: intake + transfer keep running until RT is let go
- *   dpad right/left   longest burst +/- 25 ms
- *   X  (Square)       reset the shot counter
- *   B  (Circle)       stop everything
+ *   A  (Cross)          flywheel on / off              (starts at 2350 rpm, the team's speed)
+ *   dpad up/down        flywheel RPM +/- 50
+ *   dpad left/right     switch shooting style: HOLD  or  ONE CLICK
+ *   RT (R2)             shoot.  HOLD: fires until you let go.  ONE CLICK: one tap fires 4.
+ *   hold RB / LB (R1/L1) transfer up / down
+ *   Y  (Triangle)       intake in, on / off
+ *   hold X (Square)     intake out
+ *   B  (Circle)         stop everything
+ *   Share / Back        reset the shot counter
  * </pre>
  *
  * <h2>KICKER MODE -- only if a servo named "kicker" is ever configured</h2>
@@ -192,13 +188,19 @@ public class T17_FeederTest extends LinearOpMode {
         feeder.stopTransfer();
     }
 
-    /**
-     * BELT MODE: no kicker, so one shot is one burst of intake + transfer, ended by the flywheel's
-     * RPM dip (or the time limit). Runs the same Feeder state machine and Shooter the auto uses.
-     */
-    /** Hold RT at least this long (after a READY press) and it becomes rapid fire. */
-    private static final double RAPID_HOLD_SEC = 0.4;
+    /** The two shooting styles the team wants to compare (2026-12-07). */
+    private enum Style { HOLD, ONE_CLICK }
 
+    /**
+     * BELT MODE: no kicker. Shooting is continuous intake + transfer, the team's way. Two styles,
+     * switched with the d-pad left/right:
+     * <ul>
+     *   <li><b>HOLD</b>: hold RT, balls fire non-stop until you let go.</li>
+     *   <li><b>ONE CLICK</b>: tap RT once, it fires {@link RobotConstants.Feed#VOLLEY_BALLS} balls
+     *       and stops by itself.</li>
+     * </ul>
+     * Both wait for READY before the first ball, then never stop to wait again.
+     */
     private void runBeltMode(Feeder feeder, Shooter shooter) {
         telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
         telemetry.setMsTransmissionInterval(50);
@@ -212,15 +214,15 @@ public class T17_FeederTest extends LinearOpMode {
         telemetry.update();
         waitForStart();
 
-        double pulseMs = RobotConstants.Feed.FEED_PULSE_MS;
         double testRpm = Math.min(RobotConstants.Shoot.DEFAULT_RPM, RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
         boolean flywheelOn = false;
         boolean wasReady = false;
+        boolean intakeOn = false;
+        boolean rtHeld = false;   // with hysteresis, so a trigger flicker cannot stop a hold
+        Style style = Style.HOLD;
         String note = "";
 
-        boolean aWas = false, bWas = false, xWas = false, rtWas = false;
-        boolean rtAccepted = false;
-        double rtDownSec = 0;
+        boolean aWas = false, bWas = false, yWas = false, backWas = false;
         boolean upWas = false, downWas = false, leftWas = false, rightWas = false;
 
         while (opModeIsActive()) {
@@ -229,7 +231,7 @@ public class T17_FeederTest extends LinearOpMode {
             // ---- A / Cross: flywheel on/off ----
             if (gamepad1.a && !aWas) {
                 flywheelOn = !flywheelOn;
-                if (!flywheelOn) shooter.idle();
+                if (!flywheelOn) { shooter.idle(); feeder.cancelQueued(); }
                 note = "";
             }
             aWas = gamepad1.a;
@@ -244,93 +246,112 @@ public class T17_FeederTest extends LinearOpMode {
 
             if (flywheelOn) shooter.setTargetRpm(testRpm);
             boolean ready = flywheelOn && shooter.isAtSpeed();
-            if (ready && !wasReady) gamepad1.rumble(250);   // buzz once when it becomes READY
+            if (ready && !wasReady) gamepad1.rumble(250);   // buzz when it becomes READY
             wasReady = ready;
 
-            // ---- d-pad right/left: longest burst ----
-            if (gamepad1.dpad_right && !rightWas) pulseMs += 25;
-            rightWas = gamepad1.dpad_right;
-            if (gamepad1.dpad_left && !leftWas) pulseMs = Math.max(50, pulseMs - 25);
+            // ---- d-pad left/right: shooting style ----
+            if ((gamepad1.dpad_left && !leftWas) || (gamepad1.dpad_right && !rightWas)) {
+                style = (style == Style.HOLD) ? Style.ONE_CLICK : Style.HOLD;
+                feeder.cancelQueued();
+                note = "";
+            }
             leftWas = gamepad1.dpad_left;
-            feeder.setPulseMs(pulseMs);
+            rightWas = gamepad1.dpad_right;
 
-            // ---- RT / R2: tap = one ball; hold = rapid fire (intake + transfer keep running) ----
-            boolean rt = gamepad1.right_trigger > 0.5;
-            if (rt && !rtWas) {
-                rtDownSec = getRuntime();
-                rtAccepted = ready;
-                if (ready) {
-                    feeder.requestShot();
-                    note = "";
-                } else if (!flywheelOn) {
-                    note = "Flywheel is OFF. Press A (Cross) first.";
-                } else {
-                    note = "Not READY yet. Wait for the buzz, then RT.";
+            // ---- RT / R2: shoot ----
+            boolean rtPressed = false;
+            if (!rtHeld && gamepad1.right_trigger > 0.5) { rtHeld = true; rtPressed = true; }
+            else if (rtHeld && gamepad1.right_trigger < 0.2) rtHeld = false;
+
+            if (rtPressed && !flywheelOn) note = "Flywheel is OFF. Press A (Cross) first.";
+
+            if (style == Style.HOLD) {
+                // Starts at READY, then keeps feeding non-stop until RT is let go.
+                boolean feed = rtHeld && flywheelOn && (ready || feeder.isRapidFiring());
+                feeder.setRapidFire(feed);
+                if (rtHeld && flywheelOn && !feed) note = "Holding RT: waiting for READY...";
+                else if (feed) note = "";
+            } else {
+                feeder.setRapidFire(false);
+                if (rtPressed && flywheelOn) {
+                    if (feeder.isVolleyActive()) {
+                        feeder.cancelQueued();
+                        note = "Volley cancelled.";
+                    } else {
+                        feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS);
+                        note = "";
+                    }
                 }
             }
-            if (!rt) rtAccepted = false;
-            rtWas = rt;
-            // Held past RAPID_HOLD_SEC after a press that started at READY: keep feeding until
-            // RT is let go. The flywheel stays on and recovers between balls by itself.
-            boolean rapid = rt && rtAccepted && flywheelOn
-                    && getRuntime() - rtDownSec >= RAPID_HOLD_SEC;
-            feeder.setRapidFire(rapid);
-
-            // ---- X / Square: reset count ----
-            if (gamepad1.x && !xWas) feeder.resetCount();
-            xWas = gamepad1.x;
 
             // ---- B / Circle: stop everything ----
             if (gamepad1.b && !bWas) {
                 flywheelOn = false;
+                intakeOn = false;
                 shooter.idle();
                 feeder.cancelQueued();
                 note = "Stopped everything.";
             }
             bWas = gamepad1.b;
 
-            // ---- hold RB / LB: load by hand. The Feeder ignores this mid-shot. ----
-            if (gamepad1.right_bumper)     feeder.manualFeed(+1);
-            else if (gamepad1.left_bumper) feeder.manualFeed(-1);
-            else                           feeder.manualFeed(0);
+            // ---- Back / Share: reset count ----
+            if (gamepad1.back && !backWas) feeder.resetCount();
+            backWas = gamepad1.back;
+
+            // ---- Transfer by hand: hold RB up, hold LB down ----
+            if (gamepad1.right_bumper)     feeder.manualTransfer(RobotConstants.Feed.TRANSFER_POWER);
+            else if (gamepad1.left_bumper) feeder.manualTransfer(-RobotConstants.Feed.TRANSFER_POWER);
+            else                           feeder.manualTransfer(0);
+
+            // ---- Intake by hand: Y toggles it IN, hold X runs it OUT ----
+            if (gamepad1.y && !yWas) intakeOn = !intakeOn;
+            yWas = gamepad1.y;
+            if (gamepad1.x)        feeder.manualIntake(-Intake.MAIN_POWER);
+            else if (intakeOn)     feeder.manualIntake(Intake.MAIN_POWER);
+            else                   feeder.manualIntake(0);
 
             feeder.update();
 
             // ---- Screen ----
             double rpm = shooter.getCurrentRpm();
-            if (!flywheelOn) {
+            if (feeder.isRapidFiring()) {
+                telemetry.addLine(">>>>>>>>>>  SHOOTING  <<<<<<<<<<");
+            } else if (feeder.isVolleyActive()) {
+                telemetry.addLine("ONE CLICK: waiting for READY, then fires...");
+            } else if (!flywheelOn) {
                 telemetry.addLine("FLYWHEEL: OFF   -> press A (Cross) to start");
             } else if (ready) {
-                telemetry.addLine("#########  FLYWHEEL: READY  -> press RT to shoot  #########");
+                telemetry.addLine("#####  FLYWHEEL: READY  -> RT to shoot  #####");
             } else {
                 telemetry.addLine(String.format("FLYWHEEL: spinning up ... %.0f of %.0f rpm", rpm, testRpm));
             }
             telemetry.addLine();
+            telemetry.addData("Shooting style", style == Style.HOLD
+                    ? "HOLD RT = fire until you let go   (d-pad L/R)"
+                    : String.format("ONE CLICK = tap RT, fires %d   (d-pad L/R)",
+                            RobotConstants.Feed.VOLLEY_BALLS));
             telemetry.addData("Speed", "%.0f / %.0f rpm  (d-pad up/down)", rpm, testRpm);
             telemetry.addData("Motor power", "%.2f   battery %.1f V", shooter.getPower(),
                     shooter.getBatteryVolts());
             String fault = shooter.getFaultText();
             if (fault != null) telemetry.addLine("!! " + fault);
             telemetry.addLine();
-            telemetry.addData("Shots fired", "%d   (X / Square resets)", feeder.getShotsFired());
-            telemetry.addData("Last burst ended by", feeder.getLastBurstEnd());
-            telemetry.addData("Longest burst", "%.0f ms   in code %.0f%s  (d-pad right/left)", pulseMs,
-                    RobotConstants.Feed.FEED_PULSE_MS,
-                    Math.abs(pulseMs - RobotConstants.Feed.FEED_PULSE_MS) > 1e-9 ? "  CHANGED" : "");
-            telemetry.addData("Feed", feeder.isRapidFiring() ? "RAPID FIRE (holding RT)"
-                    : gamepad1.right_bumper ? "LOADING (RB)"
-                    : gamepad1.left_bumper ? "BACKWARD (LB)" : feeder.getStatusText());
+            telemetry.addData("Shots counted", "%d   (Share/Back resets)", feeder.getShotsFired());
+            telemetry.addData("Last shooting", feeder.getLastBurstEnd());
+            telemetry.addData("Transfer", gamepad1.right_bumper ? "UP (RB)"
+                    : gamepad1.left_bumper ? "DOWN (LB)" : feeder.isRapidFiring() ? "UP (shooting)" : "off");
+            telemetry.addData("Intake", gamepad1.x ? "OUT (X)" : feeder.isRapidFiring() ? "IN (shooting)"
+                    : intakeOn ? "IN (Y toggles)" : "off   (Y toggles)");
             if (!note.isEmpty()) telemetry.addLine(">> " + note);
             telemetry.addLine();
-            telemetry.addLine("1 Hold RB until the front ball almost touches the flywheel.");
-            telemetry.addLine("2 Press A. Wait for READY (controller buzzes).");
-            telemetry.addLine("3 TAP RT = one ball. Exactly 1 = good. 2 = d-pad LEFT. 0 = RIGHT.");
-            telemetry.addLine("  HOLD RT = rapid fire until you let go.");
+            telemetry.addLine("RB/LB hold = transfer up/down   Y = intake on/off");
+            telemetry.addLine("X hold = intake out   A = flywheel   B = STOP ALL");
             telemetry.update();
         }
 
-        feeder.manualFeed(0);
         feeder.cancelQueued();
+        feeder.manualTransfer(0);
+        feeder.manualIntake(0);
         shooter.idle();
     }
 }

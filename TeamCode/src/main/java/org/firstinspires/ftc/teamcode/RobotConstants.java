@@ -536,6 +536,18 @@ public final class RobotConstants {
         /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
         public static final double REARM_RPM = 60;
 
+        /** One-click volley: how many balls one RT press fires (the robot holds 4). */
+        public static final int VOLLEY_BALLS = 4;
+
+        /** Keep feeding this long after the last counted ball so it clears. Shoot4Auto: 250. */
+        public static final double AFTER_LAST_MS = 250;
+
+        /**
+         * A volley stops after this long even if fewer dips were counted. Balls fed back-to-back
+         * can merge into one long dip and be under-counted, so this is the real stop in that case.
+         */
+        public static final double VOLLEY_MAX_MS = 2500;
+
         /**
          * Intake direction for feeding. TRUE since 2026-12-07: in T17 the intake ran away from the
          * transfer (the team saw R1 intake wrong way, transfer right way). Flip this if a later
