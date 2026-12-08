@@ -29,7 +29,8 @@ import org.firstinspires.ftc.teamcode.subsystems.Shooter;
  *   dpad up/down      flywheel RPM +/- 50
  *   hold RB  (R1)     intake + transfer forward, full power  -- load balls
  *   hold LB  (L1)     intake + transfer backward             -- clear a jam
- *   RT  (R2)          FIRE ONE BALL (only when the screen says READY)
+ *   tap RT  (R2)      FIRE ONE BALL (only when the screen says READY)
+ *   hold RT (R2)      RAPID FIRE: intake + transfer keep running until RT is let go
  *   dpad right/left   longest burst +/- 25 ms
  *   X  (Square)       reset the shot counter
  *   B  (Circle)       stop everything
@@ -195,6 +196,9 @@ public class T17_FeederTest extends LinearOpMode {
      * BELT MODE: no kicker, so one shot is one burst of intake + transfer, ended by the flywheel's
      * RPM dip (or the time limit). Runs the same Feeder state machine and Shooter the auto uses.
      */
+    /** Hold RT at least this long (after a READY press) and it becomes rapid fire. */
+    private static final double RAPID_HOLD_SEC = 0.4;
+
     private void runBeltMode(Feeder feeder, Shooter shooter) {
         telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
         telemetry.setMsTransmissionInterval(50);
@@ -215,6 +219,8 @@ public class T17_FeederTest extends LinearOpMode {
         String note = "";
 
         boolean aWas = false, bWas = false, xWas = false, rtWas = false;
+        boolean rtAccepted = false;
+        double rtDownSec = 0;
         boolean upWas = false, downWas = false, leftWas = false, rightWas = false;
 
         while (opModeIsActive()) {
@@ -248,9 +254,11 @@ public class T17_FeederTest extends LinearOpMode {
             leftWas = gamepad1.dpad_left;
             feeder.setPulseMs(pulseMs);
 
-            // ---- RT / R2: fire one ball, only into a wheel that is READY ----
+            // ---- RT / R2: tap = one ball; hold = rapid fire (intake + transfer keep running) ----
             boolean rt = gamepad1.right_trigger > 0.5;
             if (rt && !rtWas) {
+                rtDownSec = getRuntime();
+                rtAccepted = ready;
                 if (ready) {
                     feeder.requestShot();
                     note = "";
@@ -260,7 +268,13 @@ public class T17_FeederTest extends LinearOpMode {
                     note = "Not READY yet. Wait for the buzz, then RT.";
                 }
             }
+            if (!rt) rtAccepted = false;
             rtWas = rt;
+            // Held past RAPID_HOLD_SEC after a press that started at READY: keep feeding until
+            // RT is let go. The flywheel stays on and recovers between balls by itself.
+            boolean rapid = rt && rtAccepted && flywheelOn
+                    && getRuntime() - rtDownSec >= RAPID_HOLD_SEC;
+            feeder.setRapidFire(rapid);
 
             // ---- X / Square: reset count ----
             if (gamepad1.x && !xWas) feeder.resetCount();
@@ -303,14 +317,15 @@ public class T17_FeederTest extends LinearOpMode {
             telemetry.addData("Longest burst", "%.0f ms   in code %.0f%s  (d-pad right/left)", pulseMs,
                     RobotConstants.Feed.FEED_PULSE_MS,
                     Math.abs(pulseMs - RobotConstants.Feed.FEED_PULSE_MS) > 1e-9 ? "  CHANGED" : "");
-            telemetry.addData("Feed", gamepad1.right_bumper ? "LOADING (RB)"
+            telemetry.addData("Feed", feeder.isRapidFiring() ? "RAPID FIRE (holding RT)"
+                    : gamepad1.right_bumper ? "LOADING (RB)"
                     : gamepad1.left_bumper ? "BACKWARD (LB)" : feeder.getStatusText());
             if (!note.isEmpty()) telemetry.addLine(">> " + note);
             telemetry.addLine();
             telemetry.addLine("1 Hold RB until the front ball almost touches the flywheel.");
             telemetry.addLine("2 Press A. Wait for READY (controller buzzes).");
-            telemetry.addLine("3 Press RT once. Count the balls that fly out.");
-            telemetry.addLine("  Exactly 1 = good. 2 = d-pad LEFT. 0 = d-pad RIGHT.");
+            telemetry.addLine("3 TAP RT = one ball. Exactly 1 = good. 2 = d-pad LEFT. 0 = RIGHT.");
+            telemetry.addLine("  HOLD RT = rapid fire until you let go.");
             telemetry.update();
         }
 

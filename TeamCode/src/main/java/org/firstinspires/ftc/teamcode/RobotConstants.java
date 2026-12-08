@@ -532,6 +532,16 @@ public final class RobotConstants {
          * the feed burst. 150 is the team's own number (Shoot4Auto DIP_RPM).
          */
         public static final double DIP_RPM = 150;
+
+        /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
+        public static final double REARM_RPM = 60;
+
+        /**
+         * Intake direction for feeding. TRUE since 2026-12-07: in T17 the intake ran away from the
+         * transfer (the team saw R1 intake wrong way, transfer right way). Flip this if a later
+         * rewiring reverses it again.
+         */
+        public static final boolean REVERSE_INTAKE = true;
     }
 
     // ==========================================================================================

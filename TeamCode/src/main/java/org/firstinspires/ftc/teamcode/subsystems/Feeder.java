@@ -3,6 +3,7 @@ package org.firstinspires.ftc.teamcode.subsystems;
 import com.pedropathing.ivy.Command;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.Servo;
 
@@ -56,7 +57,8 @@ import static com.pedropathing.ivy.commands.Commands.waitUntil;
  */
 public class Feeder {
 
-    private enum State { IDLE, KICKING, RETURNING }
+    /** RAPID = intake + transfer on continuously, for as long as rapid fire is held. */
+    private enum State { IDLE, KICKING, RETURNING, RAPID }
 
     /** Null when no kicker is configured; the belt then feeds by itself. */
     private final Servo kicker;
@@ -72,6 +74,8 @@ public class Feeder {
     private int shotsFired;
     private boolean transferRunning;
     private String lastBurstEnd = "-";
+    private boolean rapidRequested;
+    private boolean dipArmed = true;
 
     // Start as the committed constants. Only T17 changes them, so it can fire through this real
     // state machine with positions that have not been written into RobotConstants yet.
@@ -98,6 +102,11 @@ public class Feeder {
         intake = hardwareMap.tryGet(DcMotorEx.class, RobotConstants.Names.INTAKE);
         if (intake != null) {
             intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            // Found on the robot 2026-12-07 in T17: forward power ran the intake AWAY from the
+            // transfer, so it fought the belt and pushed balls back. REVERSE_INTAKE fixes that.
+            intake.setDirection(RobotConstants.Feed.REVERSE_INTAKE
+                    ? DcMotorSimple.Direction.REVERSE
+                    : DcMotorSimple.Direction.FORWARD);
             intake.setPower(0);
         }
 
@@ -207,6 +216,16 @@ public class Feeder {
     // Shots
     // ==============================================================================================
 
+    /**
+     * Rapid fire: while {@code on}, the intake and transfer run continuously at full power and
+     * every ball goes straight into the flywheel, as the team's Shoot4Auto feeds. Each flywheel
+     * dip is counted as one shot. Call every loop with the button state; false stops the feed.
+     * Belt mode only.
+     */
+    public void setRapidFire(boolean on) { rapidRequested = on && kicker == null; }
+
+    public boolean isRapidFiring() { return state == State.RAPID; }
+
     /** Queue exactly one ball. Safe to call repeatedly; each call adds one. */
     public void requestShot() { queued++; }
 
@@ -216,6 +235,7 @@ public class Feeder {
     /** Abandon anything not yet fired, and park the kicker (or stop the belt). */
     public void cancelQueued() {
         queued = 0;
+        rapidRequested = false;
         if (state != State.IDLE) {
             if (kicker != null) {
                 kicker.setPosition(homePos);
@@ -242,7 +262,12 @@ public class Feeder {
 
         switch (state) {
             case IDLE:
-                if (queued > 0) {
+                if (rapidRequested && queued == 0) {
+                    setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
+                    dipArmed = true;
+                    state = State.RAPID;
+                    stateEnteredNano = System.nanoTime();
+                } else if (queued > 0) {
                     queued--;
                     if (kicker != null) {
                         kicker.setPosition(kickPos);
@@ -281,6 +306,25 @@ public class Feeder {
                 }
                 break;
             }
+
+            case RAPID:
+                // Count each dip once, re-arming when the wheel recovers (Shoot4Auto's method).
+                if (shooter != null && shooter.getTargetRpm() > 0) {
+                    double drop = shooter.getTargetRpm() - shooter.getCurrentRpm();
+                    if (dipArmed && drop > RobotConstants.Feed.DIP_RPM) {
+                        shotsFired++;
+                        dipArmed = false;
+                    } else if (!dipArmed && drop < RobotConstants.Feed.REARM_RPM) {
+                        dipArmed = true;
+                    }
+                }
+                if (!rapidRequested) {
+                    setFeed(0, 0);   // BRAKE holds whatever is left
+                    lastBurstEnd = String.format("rapid fire, %.1f s", elapsedMs / 1000);
+                    state = State.RETURNING;
+                    stateEnteredNano = System.nanoTime();
+                }
+                break;
 
             case RETURNING:
                 if (elapsedMs >= RobotConstants.Feed.RETURN_MS) {
