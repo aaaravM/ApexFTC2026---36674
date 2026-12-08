@@ -7,8 +7,32 @@ import com.qualcomm.robotcore.hardware.Servo;
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 
 /**
+ * Proves the one-ball-at-a-time feed the autonomous depends on.
+ *
+ * <h2>BELT MODE -- the robot as it is today</h2>
+ * The robot has no kicker (none in the 2026-12-07 configuration, and confirmed by the team), so
+ * this OpMode runs {@link #runBeltMode} whenever no "kicker" is configured. There, one shot is one
+ * burst of the transfer belt, and the only thing to tune is how long that burst is:
+ * {@code RobotConstants.Feed.FEED_PULSE_MS}.
+ *
+ * <p>The flywheel is ON in belt mode, because a ball pushed into a stopped wheel just jams against
+ * it and proves nothing. Balls are launched: aim the robot at a wall or net.
+ *
+ * <pre>
+ *   Y                flywheel on / off
+ *   dpad up/down     flywheel test RPM +/- 100
+ *   A                one belt burst = one shot (only when the flywheel says READY)
+ *   right trigger    burst + 10 ms
+ *   left trigger     burst - 10 ms
+ *   right bumper     nudge the belt forward slowly (hold), to load the front ball
+ *   left bumper      belt backward (hold), to clear a jam
+ *   B                reset the shot counter
+ * </pre>
+ *
+ * <h2>KICKER MODE -- only if a servo named "kicker" is ever configured</h2>
  * Sets the kicker's two positions and proves the one-ball-at-a-time feed. <b>Run this with the
  * flywheel OFF.</b>
  *
@@ -59,9 +83,14 @@ public class T17_FeederTest extends LinearOpMode {
 
     @Override
     public void runOpMode() {
+        Feeder feeder = new Feeder(hardwareMap);
+        if (!feeder.hasKicker()) {
+            runBeltMode(feeder);
+            return;
+        }
+
         // The raw servo, so positions can be driven directly while hunting for the end stops.
         Servo kicker = hardwareMap.get(Servo.class, RobotConstants.Names.KICKER);
-        Feeder feeder = new Feeder(hardwareMap);
 
         telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
         telemetry.setMsTransmissionInterval(50);
@@ -155,5 +184,108 @@ public class T17_FeederTest extends LinearOpMode {
         }
 
         feeder.stopTransfer();
+    }
+
+    /**
+     * BELT MODE: no kicker, so one shot is one burst of the transfer belt. Tunes the burst length
+     * with the flywheel running, through the same Feeder state machine the autonomous uses.
+     */
+    private void runBeltMode(Feeder feeder) {
+        Shooter shooter = new Shooter(hardwareMap);
+
+        telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
+        telemetry.setMsTransmissionInterval(50);
+        telemetry.addLine("T17 Feeder Test -- BELT MODE (this robot has no kicker)");
+        telemetry.addLine();
+        telemetry.addLine("Balls WILL be launched. Aim the robot at a wall or net,");
+        telemetry.addLine("wear safety glasses, keep hands away from the flywheel.");
+        telemetry.addLine();
+        telemetry.addLine("Press START.");
+        telemetry.update();
+        waitForStart();
+
+        double pulseMs = RobotConstants.Feed.FEED_PULSE_MS;
+        double testRpm = Math.min(2500, RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
+        boolean flywheelOn = false;
+        String note = "";
+
+        boolean yWas = false, aWas = false, bWas = false, upWas = false, downWas = false;
+        boolean rtWas = false, ltWas = false;
+
+        while (opModeIsActive()) {
+            shooter.update();   // exactly once per loop, before anything reads the RPM
+
+            // ---- Flywheel ----
+            if (gamepad1.y && !yWas) {
+                flywheelOn = !flywheelOn;
+                if (!flywheelOn) shooter.idle();   // coast down, once, on the transition
+            }
+            yWas = gamepad1.y;
+            if (gamepad1.dpad_up && !upWas) {
+                testRpm = Math.min(RobotConstants.Shoot.MAX_FLYWHEEL_RPM, testRpm + 100);
+            }
+            upWas = gamepad1.dpad_up;
+            if (gamepad1.dpad_down && !downWas) testRpm = Math.max(500, testRpm - 100);
+            downWas = gamepad1.dpad_down;
+            if (flywheelOn) shooter.setTargetRpm(testRpm);
+            boolean ready = flywheelOn && shooter.isAtSpeed();
+
+            // ---- Burst length ----
+            boolean rt = gamepad1.right_trigger > 0.5, lt = gamepad1.left_trigger > 0.5;
+            if (rt && !rtWas) pulseMs += 10;
+            rtWas = rt;
+            if (lt && !ltWas) pulseMs = Math.max(20, pulseMs - 10);
+            ltWas = lt;
+            feeder.setPulseMs(pulseMs);
+
+            // ---- Fire: only into a wheel that is at speed, as the auto does ----
+            if (gamepad1.a && !aWas) {
+                if (ready) {
+                    feeder.requestShot();
+                    note = "";
+                } else if (!flywheelOn) {
+                    note = "Flywheel is off -- press Y. A ball fed into a stopped wheel jams.";
+                } else {
+                    note = "Wait for READY, then press A.";
+                }
+            }
+            aWas = gamepad1.a;
+
+            if (gamepad1.b && !bWas) feeder.resetCount();
+            bWas = gamepad1.b;
+
+            // ---- Belt by hand, for loading. Ignored by the Feeder while a burst runs. ----
+            if (gamepad1.right_bumper)     feeder.manualTransfer(0.3);
+            else if (gamepad1.left_bumper) feeder.manualTransfer(-0.5);
+            else                           feeder.manualTransfer(0);
+
+            feeder.update();
+
+            // ---- Report ----
+            telemetry.addLine("BELT MODE -- one shot = one burst of the transfer belt");
+            telemetry.addLine();
+            telemetry.addData("Flywheel (Y)", "%s   %.0f / %.0f rpm  (dpad up/down)",
+                    !flywheelOn ? "OFF" : ready ? "READY" : "spinning up",
+                    shooter.getCurrentRpm(), testRpm);
+            String fault = shooter.getFaultText();
+            if (fault != null) telemetry.addLine("  !! " + fault);
+            telemetry.addData("Burst (RT/LT)", "%.0f ms   committed %.0f%s", pulseMs,
+                    RobotConstants.Feed.FEED_PULSE_MS,
+                    Math.abs(pulseMs - RobotConstants.Feed.FEED_PULSE_MS) > 1e-9 ? "  CHANGED" : "");
+            telemetry.addData("Shots (B resets)", "%d", feeder.getShotsFired());
+            telemetry.addData("Feeder", feeder.getStatusText());
+            if (!note.isEmpty()) telemetry.addLine(">> " + note);
+            telemetry.addLine();
+            telemetry.addLine("1. Load the balls. Hold RB to nudge the front one up until it");
+            telemetry.addLine("   sits just short of the flywheel.");
+            telemetry.addLine("2. Y for the flywheel, wait for READY, press A, count balls.");
+            telemetry.addLine("   ONE ball per press. Two: LT (shorter). None: RT (longer).");
+            telemetry.addLine("3. Write FEED_PULSE_MS into RobotConstants.Feed -- nothing is saved.");
+            telemetry.update();
+        }
+
+        feeder.manualTransfer(0);
+        feeder.cancelQueued();
+        shooter.idle();
     }
 }

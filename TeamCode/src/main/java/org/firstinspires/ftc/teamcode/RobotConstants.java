@@ -492,6 +492,20 @@ public final class RobotConstants {
 
         /** Transfer belt power. Geared 1/6 overall; positive moves balls toward the shooter. */
         public static final double TRANSFER_POWER = 1.0;
+
+        /**
+         * THE ROBOT HAS NO KICKER (confirmed 2026-12-07), so one shot is one burst of the transfer
+         * belt at {@link #TRANSFER_POWER}, this many milliseconds long, after which the belt's
+         * BRAKE holds the next ball back while the flywheel recovers.
+         *
+         * <p>Must move exactly ONE ball into the flywheel. Too short and nothing fires; too long and
+         * two go in on one flywheel recovery. 250 is a starting guess, NOT a measurement: TUNE IT
+         * WITH T17, flywheel on, counting balls per press.
+         *
+         * <p>KICKER_HOME, KICKER_KICK and KICK_MS above are only used if a servo named "kicker" is
+         * ever added to the robot configuration.
+         */
+        public static final double FEED_PULSE_MS = 250;
     }
 
     // ==========================================================================================

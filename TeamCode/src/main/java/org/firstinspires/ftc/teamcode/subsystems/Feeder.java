@@ -33,17 +33,32 @@ import static com.pedropathing.ivy.commands.Commands.waitUntil;
  * and {@link #getShotsFired()} says how many have actually gone. The caller decides <i>when</i> by
  * checking its own readiness gate; this class only owns the mechanism.
  *
+ * <h2>Two ways to put a ball in, chosen by what is fitted</h2>
+ * <ul>
+ *   <li><b>Belt pulse (the robot today).</b> There is no kicker: the transfer belt carries balls
+ *       straight into the flywheel, and its BRAKE holds them back when stopped. One shot is one
+ *       burst of belt travel, {@link RobotConstants.Feed#FEED_PULSE_MS} long, tuned with T17 so it
+ *       moves exactly one ball in. The belt is otherwise stopped, so {@link #runTransfer()} does
+ *       nothing in this mode: running it continuously would stream every ball into the wheel and
+ *       bypass the aim gate entirely.</li>
+ *   <li><b>Kicker.</b> If a servo named "kicker" is in the robot configuration, it pushes each
+ *       ball and the belt only stages the next one.</li>
+ * </ul>
+ * The 2026-12-07 robot configuration has no "kicker", and the team confirmed none is fitted.
+ *
  * <h2>The state machine</h2>
  * <pre>
- *   IDLE --requestShot()--&gt; KICKING --(KICK_MS)--&gt; RETURNING --(RETURN_MS)--&gt; IDLE
+ *   IDLE --requestShot()--&gt; KICKING --(pulse / KICK_MS)--&gt; RETURNING --(RETURN_MS)--&gt; IDLE
  * </pre>
- * Non-blocking: {@link #update()} advances it from the OpMode loop. Nothing here sleeps, because a
- * sleep in an FTC loop also stops odometry, vision and the turret.
+ * KICKING is the belt burst in belt mode. Non-blocking: {@link #update()} advances it from the
+ * OpMode loop. Nothing here sleeps, because a sleep in an FTC loop also stops odometry, vision and
+ * the turret.
  */
 public class Feeder {
 
     private enum State { IDLE, KICKING, RETURNING }
 
+    /** Null when no kicker is configured; the belt then feeds by itself. */
     private final Servo kicker;
     private final DcMotorEx transfer;
 
@@ -58,9 +73,12 @@ public class Feeder {
     private double homePos = RobotConstants.Feed.KICKER_HOME;
     private double kickPos = RobotConstants.Feed.KICKER_KICK;
     private double kickMs = RobotConstants.Feed.KICK_MS;
+    private double pulseMs = RobotConstants.Feed.FEED_PULSE_MS;
 
     public Feeder(HardwareMap hardwareMap) {
-        kicker = hardwareMap.get(Servo.class, RobotConstants.Names.KICKER);
+        // tryGet, not get: with no kicker configured, get() threw at INIT and took T17 and
+        // TIP AUTO down with it.
+        kicker = hardwareMap.tryGet(Servo.class, RobotConstants.Names.KICKER);
 
         // NOTE: "transfer" is a DcMotorEx on this robot, not a CRServo. TeleOpMain used to fetch it
         // as CRServo and threw at init the moment it was enabled; TeleOpBasic, T7 and T13 all fetch
@@ -69,28 +87,55 @@ public class Feeder {
         transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
-        kicker.setPosition(homePos);
-        stopTransfer();
+        if (kicker != null) kicker.setPosition(homePos);
+        transfer.setPower(0);
     }
+
+    /** True if a kicker servo is configured; false means the belt feeds by itself. */
+    public boolean hasKicker() { return kicker != null; }
+
+    /** The state machine is mid-shot and owns the belt (belt mode) or the kicker. */
+    private boolean busy() { return state != State.IDLE; }
 
     // ==============================================================================================
     // Transfer belt
     // ==============================================================================================
 
-    /** Run the transfer, which walks balls up to the kicker. */
+    /**
+     * Kicker mode: run the transfer, which walks balls up to the kicker.
+     *
+     * <p>Belt mode: <b>does nothing</b>. With no kicker the belt is the only thing holding balls
+     * away from the flywheel, so running it continuously would fire every ball at once,
+     * regardless of whether the flywheel or aim is ready. Shots move the belt by themselves.
+     */
     public void runTransfer() {
+        if (kicker == null) return;
         transfer.setPower(RobotConstants.Feed.TRANSFER_POWER);
         transferRunning = true;
     }
 
+    /** Run the belt backwards, to clear a jam. Ignored mid-shot in belt mode. */
     public void reverseTransfer() {
+        if (kicker == null && busy()) return;
         transfer.setPower(-RobotConstants.Feed.TRANSFER_POWER);
         transferRunning = true;
     }
 
+    /** Stop the belt. Ignored mid-shot in belt mode, so it cannot cut a feed burst short. */
     public void stopTransfer() {
+        if (kicker == null && busy()) return;
         transfer.setPower(0);
         transferRunning = false;
+    }
+
+    /**
+     * Drive the belt by hand at {@code power} (positive = toward the flywheel), for loading and
+     * test OpModes. Ignored while a shot is in progress, so it cannot fight the state machine.
+     */
+    public void manualTransfer(double power) {
+        if (busy()) return;
+        transfer.setPower(power);
+        transferRunning = power != 0;
     }
 
     public boolean isTransferRunning() { return transferRunning; }
@@ -110,6 +155,11 @@ public class Feeder {
 
     public double getKickMs() { return kickMs; }
 
+    /** Use this belt burst length instead of {@link RobotConstants.Feed#FEED_PULSE_MS}. */
+    public void setPulseMs(double ms) { pulseMs = Math.max(0, ms); }
+
+    public double getPulseMs() { return pulseMs; }
+
     // ==============================================================================================
     // Shots
     // ==============================================================================================
@@ -120,11 +170,16 @@ public class Feeder {
     /** Queue {@code n} balls. */
     public void requestShots(int n) { if (n > 0) queued += n; }
 
-    /** Abandon anything not yet fired, and park the kicker. */
+    /** Abandon anything not yet fired, and park the kicker (or stop the belt). */
     public void cancelQueued() {
         queued = 0;
         if (state != State.IDLE) {
-            kicker.setPosition(homePos);
+            if (kicker != null) {
+                kicker.setPosition(homePos);
+            } else {
+                transfer.setPower(0);
+                transferRunning = false;
+            }
             state = State.RETURNING;
             stateEnteredNano = System.nanoTime();
         }
@@ -136,7 +191,7 @@ public class Feeder {
 
     public void resetCount() { shotsFired = 0; }
 
-    /** True when the kicker is home and nothing is waiting to fire. */
+    /** True when the kicker is home (or the belt burst is over) and nothing is waiting to fire. */
     public boolean isIdle() { return state == State.IDLE && queued == 0; }
 
     /** Advance the state machine. Call once per loop. */
@@ -147,15 +202,27 @@ public class Feeder {
             case IDLE:
                 if (queued > 0) {
                     queued--;
-                    kicker.setPosition(kickPos);
+                    if (kicker != null) {
+                        kicker.setPosition(kickPos);
+                    } else {
+                        // Belt mode: the burst IS the shot.
+                        transfer.setPower(RobotConstants.Feed.TRANSFER_POWER);
+                        transferRunning = true;
+                    }
                     state = State.KICKING;
                     stateEnteredNano = System.nanoTime();
                 }
                 break;
 
             case KICKING:
-                if (elapsedMs >= kickMs) {
-                    kicker.setPosition(homePos);
+                if (elapsedMs >= (kicker != null ? kickMs : pulseMs)) {
+                    if (kicker != null) {
+                        kicker.setPosition(homePos);
+                    } else {
+                        // BRAKE holds the next ball back while the flywheel recovers.
+                        transfer.setPower(0);
+                        transferRunning = false;
+                    }
                     state = State.RETURNING;
                     stateEnteredNano = System.nanoTime();
                     // Counted on the way out rather than on the way back, so a shot is reported
@@ -174,8 +241,9 @@ public class Feeder {
     }
 
     public String getStatusText() {
-        return String.format("%s fired %d queued %d transfer %s",
-                state, shotsFired, queued, transferRunning ? "on" : "off");
+        return String.format("%s %s fired %d queued %d transfer %s",
+                kicker != null ? "kicker" : "belt", state, shotsFired, queued,
+                transferRunning ? "on" : "off");
     }
 
     // ==============================================================================================

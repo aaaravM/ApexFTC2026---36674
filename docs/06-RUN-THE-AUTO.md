@@ -31,11 +31,14 @@ Also confirm these are in the config, or the OpMode throws at INIT:
 | Name | Type |
 |---|---|
 | `turret1`, `turret2` | Continuous Rotation Servo |
-| `kicker` | Servo |
 | `transfer` | DcMotor |
 | `Flywheel`, `flywheel_2` | DcMotor |
 | `intakemain` | DcMotor |
 | `odomcomp` | goBILDA Pinpoint (never on I2C bus 0) |
+
+Optional — the code runs without them: `kicker` (Servo) and `ball_color` (colour sensor). The
+robot has neither today (its `rewire` config, read off the Control Hub on 2026-12-07), so the belt
+feeds the flywheel directly and the auto assumes POLLEN.
 
 ---
 
@@ -47,17 +50,20 @@ robot will move, but not well.
 | Run this | Measures | Write it into |
 |---|---|---|
 | **`T16 Turret Servo Cal`** | `KS`, `RATE_AT_FULL_RAD_S` | `RobotConstants.Turret` |
-| **`T17 Feeder Test`** | `KICKER_HOME`, `KICKER_KICK` | `RobotConstants.Feed` |
+| **`T17 Feeder Test`** | `FEED_PULSE_MS` (belt burst per shot) | `RobotConstants.Feed` |
 | **`T13 Shooter Tuner`** stage 2 | real max flywheel RPM | `Shoot.MAX_FLYWHEEL_RPM` |
 
 **T16** — hold R1 and release the instant the turret creeps; that power is `KS`. Do it from three
 or four different angles and **keep the largest**: stiction is not uniform around the ring, and a
 floor that only clears the easy part leaves the turret parked short of target *sometimes*, which is
-harder to chase than never arriving. Then mark the ring, hold Y for as big a sweep as the travel
-safely allows, and enter the angle you actually covered.
+harder to chase than never arriving. Then mark the ring and press Y once: the turret runs at full
+power for a fixed burst (0.25 s, RT/LT to change) and stops by itself. Enter the angle it turned.
+Aim for 60–150°; lengthen the burst if it turned less.
 
-**T17** — **flywheel off.** Set the two kicker positions, then press A and count: one press must
-send exactly **one** ball. Two means `KICK_MS` is too long or `HOME` is not clearing the ball path.
+**T17** — the robot has no kicker, so a shot is a burst of the transfer belt. **Flywheel on**
+(Y, aim the robot at a wall or net), load the balls with the front one just short of the wheel,
+wait for READY, press A and count: one press must send exactly **one** ball. Two means
+`FEED_PULSE_MS` is too long (LT); none means too short (RT).
 
 **T13** — put the measured ceiling in `MAX_FLYWHEEL_RPM`. It is the in-range test for every shot, so
 if it is optimistic the ballistics will call shots valid that the wheel can never reach, and the
@@ -72,6 +78,10 @@ Nothing any tuning OpMode shows is saved. Write the numbers into the code and re
 Place the robot in the parking zone, **flat against the wall, facing 0°**, touching its **4
 pre-loaded POLLEN**, with the **turret pointing straight forward** — with no position sensor, that
 placement *is* the turret's zero for the whole match.
+
+Load the POLLEN on the transfer belt with the **front ball just short of the flywheel**, as in T17.
+Each shot is one belt burst of `FEED_PULSE_MS`, so a front ball sitting further back can take two
+bursts to arrive, and the first shot is wasted.
 
 Select **`TIP AUTO (Red)`** or **`TIP AUTO (Blue)`**. Press **INIT** and read the four-item
 checklist. Init is unlimited, so fix anything wrong here rather than after START.
