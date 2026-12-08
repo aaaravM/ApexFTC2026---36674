@@ -50,7 +50,7 @@ robot will move, but not well.
 | Run this | Measures | Write it into |
 |---|---|---|
 | **`T16 Turret Servo Cal`** | `KS`, `RATE_AT_FULL_RAD_S` | `RobotConstants.Turret` |
-| **`T17 Feeder Test`** | `FEED_PULSE_MS` (belt burst per shot) | `RobotConstants.Feed` |
+| **`T17 Feeder Test`** | that a volley empties all 4 balls (done 2026-12-07: 0.9 s) | `Feed.VOLLEY_MAX_MS` |
 | **`T13 Shooter Tuner`** stage 2 | real max flywheel RPM | `Shoot.MAX_FLYWHEEL_RPM` |
 
 **T16** — hold R1 and release the instant the turret creeps; that power is `KS`. Do it from three
@@ -60,13 +60,12 @@ harder to chase than never arriving. Then mark the ring and press Y once: the tu
 power for a fixed burst (0.25 s, RT/LT to change) and stops by itself. Enter the angle it turned.
 Aim for 60–150°; lengthen the burst if it turned less.
 
-**T17** — the robot has no kicker, so a shot is a burst of **intake + transfer together** (as the
-team's own `Shoot4Auto` feeds), and the burst stops by itself the moment the flywheel RPM dips
-(the ball went through). Buttons match ApexTeleOp: hold **RB** to load until the front ball almost
-touches the wheel, **A** for the flywheel (starts at 2350 rpm), wait for **READY** (the controller
-buzzes), press **RT** once and count. One press must send exactly **one** ball. Two means
-`FEED_PULSE_MS` is too long (d-pad left); none means too short (d-pad right). The screen says
-whether each burst ended on the dip or on the timer. **B** stops everything.
+**T17** — the robot has no kicker. Shooting runs **intake + transfer together, non-stop** (the
+team's own `Shoot4Auto` way); one-ball bursts sent two balls at a time on this robot. Load with
+**Y** (intake on/off) and hold **RB** (transfer up) until the front ball almost touches the wheel,
+**A** for the flywheel (2350 rpm), wait for **READY** (the controller buzzes). Two shooting styles,
+switched with the d-pad left/right: **HOLD** (hold RT, fires until you let go) and **ONE CLICK**
+(tap RT, fires 4 and stops). Both emptied 4 balls on 2026-12-07. **B** stops everything.
 
 **T13** — put the measured ceiling in `MAX_FLYWHEEL_RPM`. It is the in-range test for every shot, so
 if it is optimistic the ballistics will call shots valid that the wheel can never reach, and the
@@ -83,8 +82,8 @@ pre-loaded POLLEN**, with the **turret pointing straight forward** — with no p
 placement *is* the turret's zero for the whole match.
 
 Load the POLLEN on the transfer belt with the **front ball just short of the flywheel**, as in T17.
-Each shot is one belt burst of `FEED_PULSE_MS`, so a front ball sitting further back can take two
-bursts to arrive, and the first shot is wasted.
+The auto fires all four in one continuous volley (stops after `VOLLEY_MAX_MS`, 1.5 s), so a ball
+left far back in the intake may not make it out in time.
 
 Select **`TIP AUTO (Red)`** or **`TIP AUTO (Blue)`**. Press **INIT** and read the four-item
 checklist. Init is unlimited, so fix anything wrong here rather than after START.
@@ -108,9 +107,7 @@ Press **START**.
 
 | | |
 |---|---|
-| **0–11 s** | Shoot 3 POLLEN into the CELL, each released only when the solution, turret, flywheel and target estimate all agree |
-| **+0.7 s** | Pause so the HIVE can finish tipping — firing at a tipping HIVE can void the tip (§10.5.1) |
-| **next** | One spare shot, if the clock allows |
+| **0–11 s** | Wait until the solution, turret, flywheel and target estimate all agree, then fire **all 4 POLLEN in one ~1 s volley** (intake + transfer non-stop, the team's choice on 2026-12-07) |
 | **then** | Strafe clear of the HIVE and across the LEAVE line (G409: do not catch what the tipped CELL dumps) |
 | **last** | Park |
 

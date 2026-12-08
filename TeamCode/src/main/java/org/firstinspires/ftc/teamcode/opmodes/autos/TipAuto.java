@@ -60,7 +60,7 @@ import static com.pedropathing.ivy.pedro.PedroCommands.follow;
  * </ol>
  *
  * <p>So the 3 NECTAR are already in the CELL, and <b>three of our four pre-loads finish the job</b>.
- * No driving to collect anything, no second trip. Shoot three, keep one spare for a miss.
+ * No driving to collect anything, no second trip. All four are fired in one fast volley.
  *
  * <p>Do not try for a second tip. Tipping rotates the CELL away and the one that comes up is
  * <b>empty</b> -- all 16 NECTAR are accounted for at setup, 6 in the upward CELLs and 10 in the
@@ -73,8 +73,9 @@ import static com.pedropathing.ivy.pedro.PedroCommands.follow;
  *       robot drives out of the HIVE footprint instead of sitting under it. That move earns LEAVE
  *       on the way.</li>
  *   <li><b>Manual 10.5.1</b> warns that launching at the downward-facing CELL while the HIVE is
- *       still tipping can disrupt the motion and void the tip. Hence {@link #TIP_SETTLE_MS} between
- *       the third shot and anything else.</li>
+ *       still tipping can disrupt the motion and void the tip. The team chose (2026-12-07) to fire
+ *       all 4 in one ~1 s volley anyway, because single-ball shots are not clean on this robot;
+ *       the 4th ball arriving as the HIVE starts to tip is the accepted risk.</li>
  * </ul>
  *
  * <h2>Time, and where it goes</h2>
@@ -141,23 +142,11 @@ public abstract class TipAuto extends OpMode {
     // Budget. Tunable, but the sum must stay under 30 s with margin.
     // ==============================================================================================
 
-    /** POLLEN to fire at the CELL. 3 tips it; the 4th is the spare. */
-    public static int SHOTS_FOR_TIP = 3;
-
-    /** Fire the spare after the tip has settled, if the clock allows. */
-    public static boolean FIRE_SPARE = true;
-
     /** Hard ceiling on the shoot phase. Expires -> skip to leaving and parking. */
     public static double SHOOT_BUDGET_MS = 11000;
 
-    /** Let the HIVE finish tipping before doing anything else near it. */
-    public static double TIP_SETTLE_MS = 700;
-
     /** Hard ceiling on each drive. */
     public static double DRIVE_BUDGET_MS = 6500;
-
-    /** Stop firing the spare if less than this remains. */
-    public static double RESERVE_FOR_PARK_MS = 9000;
 
     // ==============================================================================================
 
@@ -289,66 +278,34 @@ public abstract class TipAuto extends OpMode {
 
     private Command routine() {
         return sequential(
-                label("1 shoot for the tip"),
-                // race: whichever finishes first ends the phase. The shot count normally wins; the
+                label("1 shoot all 4"),
+                // race: whichever finishes first ends the phase. The volley normally wins; the
                 // timer wins if vision never acquires or the flywheel never settles, and then the
                 // robot still gets out and parks instead of standing still for 30 seconds.
+                //
+                // ONE volley, chosen by the team on 2026-12-07: single-ball bursts sent two balls
+                // at a time on this robot, while a continuous feed emptied all 4 in 0.9 s in T17.
+                // The aim gate is checked ONCE, before the first ball; the turret holds still and
+                // the flywheel recovers on its own for the second of shooting that follows.
                 race(
                         sequential(
                                 feeder.resetCountCommand(),
-                                feeder.runTransferCommand(),
-                                fireGated(SHOTS_FOR_TIP),
-                                feeder.waitForIdle()),
+                                waitUntil(aim::isReadyToFire),
+                                instant(() -> feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS)),
+                                waitUntil(() -> !feeder.isVolleyActive())),
                         waitMs(SHOOT_BUDGET_MS)),
+                instant(feeder::cancelQueued),   // stops the feed if the timer won mid-volley
 
-                label("2 let the HIVE settle"),
-                instant(feeder::stopTransfer),
-                waitMs(TIP_SETTLE_MS),
-
-                label("3 spare shot"),
-                // Fired only if the clock allows, because we cannot observe whether the tip
-                // actually happened. A retry is worth about half of 20 points on a miss; being
-                // late to park costs 5 with certainty.
-                race(
-                        sequential(
-                                instant(() -> {
-                                    if (FIRE_SPARE && remainingMs() > RESERVE_FOR_PARK_MS) {
-                                        feeder.runTransfer();
-                                        feeder.requestShot();
-                                    }
-                                }),
-                                feeder.waitForIdle()),
-                        waitMs(2500)),
-                instant(feeder::stopTransfer),
-
-                label("4 clear the HIVE and LEAVE"),
+                label("2 clear the HIVE and LEAVE"),
                 // G409: do not be under the HIVE catching what it just dumped. This also crosses
                 // the LEAVE line, so the move earns 3 points on its way to earning 5.
                 drive(startPose(), clearPose()),
 
-                label("5 park"),
+                label("3 park"),
                 drive(clearPose(), parkPose()),
 
                 label("DONE"),
                 instant(this::parkEverything));
-    }
-
-    /**
-     * Queue {@code n} shots, each released only when the whole aim stack agrees.
-     *
-     * <p>The gate is the point. {@link AimController#isReadyToFire()} requires a valid ballistic
-     * solution, a settled turret, a flywheel that has been at speed <i>continuously</i>, and a
-     * target estimate fresh enough to believe. A ball fed before all four hold is a ball that does
-     * not count toward the tip -- and the tip is the whole auto.
-     */
-    private Command fireGated(int n) {
-        return sequential(
-                waitUntil(aim::isReadyToFire),
-                instant(() -> feeder.requestShot()),
-                // Wait for the kicker to cycle AND for the gate to close and reopen, so the next
-                // ball waits for the flywheel to recover rather than chasing the first one out.
-                feeder.waitForIdle(),
-                n > 1 ? fireGated(n - 1) : instant(() -> { }));
     }
 
     /** One path, with a timeout and a real settle test. */
@@ -410,7 +367,8 @@ public abstract class TipAuto extends OpMode {
 
         telemetry.addData("Step", step);
         telemetry.addData("Clock", "%.1f s   %.1f s left", elapsedSec(), remainingMs() / 1000.0);
-        telemetry.addData("Shots", "%d of %d", feeder.getShotsFired(), SHOTS_FOR_TIP);
+        telemetry.addData("Shooting", feeder.isRapidFiring() ? "FIRING ALL BALLS"
+                : feeder.getLastBurstEnd());
         telemetry.addLine();
         telemetry.addData("Aim", aim.getReadinessText());
         telemetry.addData("Turret", turret.getStatusText());
