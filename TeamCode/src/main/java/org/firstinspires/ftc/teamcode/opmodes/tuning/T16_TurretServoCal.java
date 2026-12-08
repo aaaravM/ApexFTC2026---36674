@@ -30,24 +30,30 @@ import org.firstinspires.ftc.teamcode.subsystems.Turret;
  * <i>sometimes</i>, which is far harder to diagnose than never arriving at all.
  *
  * <h2>Stage 2 -- RATE_AT_FULL, the rate at full power</h2>
- * Mark the ring and the chassis so you can count a known angle. Hold <b>Y</b> to run at full
- * power; release at the mark. The OpMode times the hold. Enter the angle you actually traversed
- * with the dpad, and it prints the rate.
+ * Put a tape mark on the ring and a matching one on the chassis. Press <b>Y once</b>: the turret
+ * runs at full power for exactly the burst time shown, then stops by itself. Measure how far it
+ * turned, enter that angle with the dpad, and it prints the rate.
  *
- * <p>Sweep as large an angle as the travel safely allows -- a single 30-degree sweep timed by hand
- * is mostly reaction-time error, while 180 degrees is mostly signal. <b>Mind the hard stops: there
- * are no software limits in this OpMode</b>, because the estimate it is calibrating is not yet
- * trustworthy enough to enforce them.
+ * <p>The OpMode times the burst, not a person. It used to time a held button, and the release is
+ * reaction time: on 2026-12-07 a 0.158 s tap was reported as 615 deg/s, about four times what the
+ * servos can do through this gearing. A fixed burst removes the timing error, leaving only the
+ * angle to read.
+ *
+ * <p>The burst starts SHORT (0.25 s) so an unexpectedly fast turret cannot reach a hard stop.
+ * Aim for 60-150 degrees of turn: lengthen the burst with the right trigger if it turned less.
+ * A very short turn is skewed by the servos' spin-up. <b>There are no software limits in this
+ * OpMode</b>: start from straight forward and mind the wiring.
  *
  * <h2>Controls</h2>
  * <pre>
  *   right bumper (hold)  Stage 1: ramp power up from 0; release when it first creeps
- *   left bumper          reset the ramp to 0
- *   Y (hold)             Stage 2: full power, timed
- *   X                    direction of the Y sweep: left / right
- *   dpad up/down         swept angle +/- 5 deg      (for the rate calculation)
- *   dpad left/right      swept angle +/- 1 deg
- *   B                    clear the measurement
+ *   left bumper          stop everything, reset the ramp to 0
+ *   Y (press once)       Stage 2: full power for the burst time, then stop by itself
+ *   right/left trigger   burst time +/- 0.05 s
+ *   X                    direction for both stages: left / right
+ *   dpad up/down         angle it turned +/- 5 deg   (for the rate calculation)
+ *   dpad left/right      angle it turned +/- 1 deg
+ *   B                    clear the measurements
  * </pre>
  */
 @TeleOp(name = "T16 Turret Servo Cal", group = "Tuning")
@@ -78,7 +84,7 @@ public class T16_TurretServoCal extends LinearOpMode {
         telemetry.addLine("There are no software limits in this OpMode.");
         telemetry.addLine();
         telemetry.addLine("Stage 1: hold R1, release the moment the turret creeps  -> KS");
-        telemetry.addLine("Stage 2: mark the ring, hold Y for a big sweep          -> RATE_AT_FULL");
+        telemetry.addLine("Stage 2: mark the ring, press Y once, measure the turn   -> RATE_AT_FULL");
         telemetry.addLine();
         telemetry.addLine("Press START.");
         telemetry.update();
@@ -88,9 +94,12 @@ public class T16_TurretServoCal extends LinearOpMode {
         double ksCandidate = -1;
         double sweptDeg = 90;
         double lastSweepSec = -1;
+        double burstSec = 0.25;
+        boolean bursting = false;
         boolean sweepLeft = true;
 
         boolean rbWas = false, yWas = false, xWas = false, bWas = false;
+        boolean rtWas = false, ltWas = false;
         boolean upWas = false, downWas = false, leftWas = false, rightWas = false;
         long sweepStartNano = 0;
         long lastNano = System.nanoTime();
@@ -105,8 +114,9 @@ public class T16_TurretServoCal extends LinearOpMode {
             // Every new press starts from ZERO. It used to resume from wherever the last attempt
             // stopped, so each repeat "from a different angle" began at the previous answer and
             // could only report the same value or a higher one -- not a fresh measurement.
-            if (gamepad1.right_bumper && !rbWas) ramp = 0;
-            if (gamepad1.right_bumper) {
+            boolean ramping = gamepad1.right_bumper && !bursting;
+            if (ramping && !rbWas) ramp = 0;
+            if (ramping) {
                 ramp = Math.min(1.0, ramp + RAMP_PER_SEC * dt);
                 turret.setRawPower(sweepLeft ? ramp : -ramp);
             } else if (rbWas) {
@@ -114,21 +124,37 @@ public class T16_TurretServoCal extends LinearOpMode {
                 ksCandidate = ramp;
                 turret.setRawPower(0);
             }
-            rbWas = gamepad1.right_bumper;
+            rbWas = ramping;
 
-            if (gamepad1.left_bumper) { ramp = 0; turret.setRawPower(0); }
+            // ---- Stage 2: fixed-length full-power burst ---------------------------------
+            boolean rt = gamepad1.right_trigger > 0.5, lt = gamepad1.left_trigger > 0.5;
+            if (rt && !rtWas && !bursting) burstSec = Math.min(1.5, burstSec + 0.05);
+            rtWas = rt;
+            if (lt && !ltWas && !bursting) burstSec = Math.max(0.10, burstSec - 0.05);
+            ltWas = lt;
 
-            // ---- Stage 2: timed full-power sweep ----------------------------------------
-            if (gamepad1.y && !yWas) sweepStartNano = now;
-            if (gamepad1.y) {
-                turret.setRawPower(sweepLeft ? 1.0 : -1.0);
-            } else if (yWas) {
-                lastSweepSec = (now - sweepStartNano) / 1e9;
-                turret.setRawPower(0);
+            if (gamepad1.y && !yWas && !bursting && !ramping) {
+                bursting = true;
+                sweepStartNano = now;
             }
             yWas = gamepad1.y;
+            if (bursting) {
+                double t = (now - sweepStartNano) / 1e9;
+                if (t >= burstSec) {
+                    // The time power was actually ON: from the command that started it to the
+                    // one that stops it, so a slow loop is measured rather than assumed away.
+                    turret.setRawPower(0);
+                    bursting = false;
+                    lastSweepSec = t;
+                } else {
+                    turret.setRawPower(sweepLeft ? 1.0 : -1.0);
+                }
+            }
 
-            if (!gamepad1.right_bumper && !gamepad1.y) turret.setRawPower(0);
+            // Left bumper stops everything, including a burst in progress.
+            if (gamepad1.left_bumper) { ramp = 0; bursting = false; turret.setRawPower(0); }
+
+            if (!ramping && !bursting) turret.setRawPower(0);
 
             // ---- Entry of the angle actually swept --------------------------------------
             if (gamepad1.dpad_up && !upWas) sweptDeg += 5;
@@ -140,7 +166,7 @@ public class T16_TurretServoCal extends LinearOpMode {
             if (gamepad1.dpad_left && !leftWas) sweptDeg = Math.max(5, sweptDeg - 1);
             leftWas = gamepad1.dpad_left;
 
-            if (gamepad1.x && !xWas) sweepLeft = !sweepLeft;
+            if (gamepad1.x && !xWas && !bursting && !ramping) sweepLeft = !sweepLeft;
             xWas = gamepad1.x;
 
             if (gamepad1.b && !bWas) { ksCandidate = -1; lastSweepSec = -1; ramp = 0; }
@@ -163,19 +189,22 @@ public class T16_TurretServoCal extends LinearOpMode {
             }
             telemetry.addLine();
 
-            telemetry.addLine("STAGE 2 -- RATE_AT_FULL (hold Y, release at the mark)");
+            telemetry.addLine("STAGE 2 -- RATE_AT_FULL (press Y once, measure the turn)");
             telemetry.addData("  direction (X)", sweepLeft ? "LEFT / CCW" : "RIGHT / CW");
-            telemetry.addData("  swept angle (dpad)", "%.0f deg", sweptDeg);
+            telemetry.addData("  burst time (RT/LT)", "%.2f s%s", burstSec,
+                    bursting ? "   RUNNING" : "");
+            telemetry.addData("  angle it turned (dpad)", "%.0f deg", sweptDeg);
             if (lastSweepSec > 0) {
                 double radPerSec = Math.toRadians(sweptDeg) / lastSweepSec;
-                telemetry.addData("  hold time", "%.3f s", lastSweepSec);
+                telemetry.addData("  last burst lasted", "%.3f s", lastSweepSec);
                 telemetry.addData("  RATE_AT_FULL", "%.3f rad/s  (%.0f deg/s)",
                         radPerSec, Math.toDegrees(radPerSec));
                 telemetry.addData("  committed", "%.3f rad/s  (%.0f deg/s)",
                         RobotConstants.Turret.RATE_AT_FULL_RAD_S,
                         Math.toDegrees(RobotConstants.Turret.RATE_AT_FULL_RAD_S));
-                if (lastSweepSec < 0.4) {
-                    telemetry.addLine("  SWEEP TOO SHORT -- mostly reaction time. Use a bigger angle.");
+                telemetry.addLine("  Set the dpad angle to how far it REALLY turned, then read.");
+                if (sweptDeg < 60) {
+                    telemetry.addLine("  Under 60 deg: squeeze RT for a longer burst and redo.");
                 }
             } else {
                 telemetry.addLine("  not measured yet");

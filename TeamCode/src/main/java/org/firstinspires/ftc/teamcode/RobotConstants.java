@@ -609,10 +609,10 @@ public final class RobotConstants {
          * loop parks a degree or two short of the setpoint and never arrives. Adding the floor is
          * the standard fix for exactly that symptom.
          *
-         * <p>0.08 assumes the PWM range above has been applied. The old 0.045 was measured, if at
-         * all, against the squashed default range and does not carry over.
+         * <p>0.129 measured with T16 on 2026-12-07 (one ramp, turning left). Raise it if repeat
+         * ramps from other angles or the other direction come out larger -- keep the largest.
          */
-        public static final double KS = 0.08;
+        public static final double KS = 0.129;
 
         /**
          * Rates below this are not worth breaking stiction for; command zero instead.

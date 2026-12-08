@@ -4,6 +4,7 @@ import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.util.BallType;
 
@@ -67,6 +68,14 @@ public class T6_ColorSensorCalibration extends LinearOpMode {
     @Override
     public void runOpMode() {
         BallSorter sorter = new BallSorter(hardwareMap);
+        if (!sorter.isSensorPresent()) {
+            telemetry.addLine("No colour sensor named \"" + RobotConstants.Names.BALL_COLOR
+                    + "\" in the robot configuration.");
+            telemetry.addLine("Add it on the Driver Station (Configure Robot), then run this again.");
+            telemetry.update();
+            waitForStart();
+            return;
+        }
 
         Range pollen = new Range();
         Range red = new Range();

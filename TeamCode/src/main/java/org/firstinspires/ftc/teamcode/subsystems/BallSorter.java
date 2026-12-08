@@ -43,13 +43,21 @@ public class BallSorter {
     private double lastHue, lastSaturation, lastValue, lastDistanceMm = Double.NaN;
 
     public BallSorter(HardwareMap hardwareMap) {
-        sensor = hardwareMap.get(NormalizedColorSensor.class, RobotConstants.Names.BALL_COLOR);
-        sensor.setGain(RobotConstants.Colors.SENSOR_GAIN);
+        // OPTIONAL. The robot's "rewire" configuration (read off the Control Hub on 2026-12-07)
+        // has no "ball_color" device, and get() would throw at INIT -- taking TIP AUTO and
+        // TeleOpMain down with it. With no sensor every reading is NONE, and AimController keeps
+        // its assumed ball (POLLEN in the auto), which is what it would do with an empty throat.
+        sensor = hardwareMap.tryGet(NormalizedColorSensor.class, RobotConstants.Names.BALL_COLOR);
+        if (sensor != null) sensor.setGain(RobotConstants.Colors.SENSOR_GAIN);
         distance = (sensor instanceof DistanceSensor) ? (DistanceSensor) sensor : null;
     }
 
+    /** False when no "ball_color" sensor is in the robot configuration. */
+    public boolean isSensorPresent() { return sensor != null; }
+
     /** Read the sensor and classify. Call once per loop. */
     public void update() {
+        if (sensor == null) { lastType = BallType.NONE; return; }
         NormalizedRGBA colors = sensor.getNormalizedColors();
         Color.colorToHSV(colors.toColor(), hsv);
         lastHue = hsv[0];
