@@ -207,7 +207,7 @@ public abstract class TipAuto extends OpMode {
         turret = new Turret(hardwareMap);
         shooter = new Shooter(hardwareMap);
         ballSorter = new BallSorter(hardwareMap);
-        feeder = new Feeder(hardwareMap);
+        feeder = new Feeder(hardwareMap, shooter);   // shooter: ends each burst on the RPM dip
         aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
 
         // The turret starts wherever it was left. On the CR-servo path there is no sensor to say

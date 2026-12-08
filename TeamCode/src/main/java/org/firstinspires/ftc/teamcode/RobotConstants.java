@@ -397,8 +397,22 @@ public final class RobotConstants {
          * averages several velocity samples to claw back some of the quantisation, which is what
          * makes a number this tight usable. Confirm on the real robot: if READY flickers, raise it.
          */
-        public static final double RPM_TOLERANCE = 100.0;
+        // 60 / 0.15 s: the team's own numbers from ApexTeleOp and Shoot4Auto (2026-12-07).
+        public static final double RPM_TOLERANCE = 60.0;
         public static final double READY_STABLE_SEC = 0.15;
+
+        /**
+         * The flywheel controller, copied from the team's working "Dual Flywheel FF+P Tuner"
+         * (code-v1): {@code power = KV * rpm * (12 / volts) + KP * (target - smoothedRpm)}, the
+         * same power to both motors. RPM_FILTER smooths the encoder: 0.6 keeps 60% of the old
+         * reading each loop.
+         */
+        public static final double KV = 0.000373;
+        public static final double KP = 0.00030;
+        public static final double RPM_FILTER = 0.6;
+
+        /** The team's tested shooting speed (ApexTeleOp / Shoot4Auto). Used by T17. */
+        public static final double DEFAULT_RPM = 2350.0;
 
         /** Number of velocity samples to average, to fight 56-counts/rev quantisation. */
         public static final int RPM_SAMPLE_COUNT = 5;
@@ -451,8 +465,11 @@ public final class RobotConstants {
          * Ramp the commanded RPM rather than stepping it. A step draws close to the motor's 9.2 A
          * stall current for over a second, and doing that while four drive motors are accelerating
          * is how you brown out the Control Hub mid-match. 0 disables ramping.
+         *
+         * <p>0 since 2026-12-07: the team's working code steps straight to the target with no
+         * brownouts, and a ramp only delays READY.
          */
-        public static final double RPM_RAMP_PER_SEC = 4000.0;
+        public static final double RPM_RAMP_PER_SEC = 0.0;
     }
 
     // ==========================================================================================
@@ -498,14 +515,23 @@ public final class RobotConstants {
          * belt at {@link #TRANSFER_POWER}, this many milliseconds long, after which the belt's
          * BRAKE holds the next ball back while the flywheel recovers.
          *
-         * <p>Must move exactly ONE ball into the flywheel. Too short and nothing fires; too long and
-         * two go in on one flywheel recovery. 250 is a starting guess, NOT a measurement: TUNE IT
-         * WITH T17, flywheel on, counting balls per press.
+         * <p>Since 2026-12-07 a burst runs the transfer AND the intake together (the team's
+         * feedOn() in Shoot4Auto), and it ends EARLY the moment the flywheel dips by
+         * {@link #DIP_RPM}, which is the ball going through the wheel. So this is the LONGEST a
+         * burst may run, used only when no dip is seen. Too short and nothing fires; too long and
+         * two go in. 500 is a starting guess, NOT a measurement: check it with T17, which shows
+         * whether each burst ended on the dip or on this timer.
          *
          * <p>KICKER_HOME, KICKER_KICK and KICK_MS above are only used if a servo named "kicker" is
          * ever added to the robot configuration.
          */
-        public static final double FEED_PULSE_MS = 250;
+        public static final double FEED_PULSE_MS = 500;
+
+        /**
+         * A flywheel drop this many RPM below target counts as one ball going through, and ends
+         * the feed burst. 150 is the team's own number (Shoot4Auto DIP_RPM).
+         */
+        public static final double DIP_RPM = 150;
     }
 
     // ==========================================================================================

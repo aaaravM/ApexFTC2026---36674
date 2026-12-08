@@ -18,9 +18,10 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
  *   STAGE 1 - DIRECTION (20% power, no velocity control)
  *     Hold Cross  = motor 1 (Flywheel) only      Square   = flip motor 1 direction
  *     Hold Circle = motor 2 (flywheel_2) only    Triangle = flip motor 2 direction
- *   STAGE 2 - RUN (both motors, velocity PIDF)
+ *   STAGE 2 - RUN (both motors, the team's FF+P: power = KV*rpm*12/V + KP*error, same power to
+ *     both, speed from the Flywheel encoder only -- flywheel_2's encoder is not used)
  *     Circle = on/off   Cross = step test   R2/L2 = target RPM +/- 25
- *     D-pad up/down = select gain   D-pad right/left = gain +/-   R1/L1 = step x10 / /10
+ *     D-pad up/down = select KV/KP   D-pad right/left = gain +/-   R1/L1 = step x10 / /10
  *     Left stick button = reset metrics
  *     Hold Triangle = CEILING TEST: full power (ramped in over 1 s), no velocity loop. Hold until
  *       the RPM stops climbing (3-4 s). This is the real max RPM for MAX_FLYWHEEL_RPM; the R2
@@ -30,8 +31,8 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
  *   Cross / Circle = intake in / reverse      Square / Triangle = transfer up / reverse
  *   D-pad up/down = intake power +/- 10%      D-pad right/left = transfer power +/- 10%
  *
- * SAFETY: in Stage 2, the flywheel cuts out if either motor draws near-stall current, or the two
- * encoders disagree, for more than half a second. Circle clears the fault.
+ * SAFETY: in Stage 2, the flywheel cuts out if either motor draws near-stall current for more than
+ * half a second. Circle clears the fault.
  */
 @TeleOp(name = "T13 Shooter Tuner", group = "Test")
 public class T13_ShooterTuner extends OpMode {
@@ -40,7 +41,6 @@ public class T13_ShooterTuner extends OpMode {
   private static final double DIRECTION_POWER = 0.2;
   private static final double RPM_STEP = 25;
   private static final double AMP_LIMIT = 8.0;        // stall is ~9.2 A
-  private static final double MISMATCH_RPM = 300;     // encoders on one shaft should agree
   private static final double FAULT_SEC = 0.5;
 
   private enum Stage { DIRECTION, RUN }
@@ -50,13 +50,12 @@ public class T13_ShooterTuner extends OpMode {
   private boolean rev1 = RobotConstants.Shoot.REVERSE_FLYWHEEL;
   private boolean rev2 = RobotConstants.Shoot.REVERSE_FLYWHEEL_2;
 
-  // Gains, in the order they're normally tuned
-  private final String[] gainNames = {"F", "P", "I", "D"};
-  private final double[] gains = {
-      RobotConstants.Shoot.FLYWHEEL_F, RobotConstants.Shoot.FLYWHEEL_P,
-      RobotConstants.Shoot.FLYWHEEL_I, RobotConstants.Shoot.FLYWHEEL_D};
+  // The team's FF+P gains (RobotConstants.Shoot.KV / KP). KV first: it does almost all the work.
+  private final String[] gainNames = {"KV", "KP"};
+  private final double[] gains = {RobotConstants.Shoot.KV, RobotConstants.Shoot.KP};
   private int selected = 0;
-  private double gainStep = 0.1;
+  private double gainStep = 0.00001;
+  private double filteredRpm = 0;
 
   // Run state
   private boolean on = false;
@@ -117,12 +116,6 @@ public class T13_ShooterTuner extends OpMode {
     m2.setDirection(rev2 ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
   }
 
-  private void applyPidf() {
-    // gains[] order is F, P, I, D; the SDK wants P, I, D, F
-    m1.setVelocityPIDFCoefficients(gains[1], gains[2], gains[3], gains[0]);
-    m2.setVelocityPIDFCoefficients(gains[1], gains[2], gains[3], gains[0]);
-  }
-
   private void stopFlywheel() {
     m1.setPower(0);
     m2.setPower(0);
@@ -165,21 +158,17 @@ public class T13_ShooterTuner extends OpMode {
       on = false;
       fault = null;
       ceilingActive = false;   // the branches below set the run mode for the new stage
-      if (stage == Stage.DIRECTION) {
-        stage = Stage.RUN;
-        m1.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        m2.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        applyPidf();
-      } else {
-        stage = Stage.DIRECTION;
-        m1.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        m2.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-      }
+      // Both stages stay in RUN_WITHOUT_ENCODER: the FF+P loop below computes the power itself.
+      stage = (stage == Stage.DIRECTION) ? Stage.RUN : Stage.DIRECTION;
     }
 
     double v1 = m1.getVelocity(), v2 = m2.getVelocity();           // motor ticks/sec
     double rpm1 = v1 / TICKS_PER_REV * 60.0, rpm2 = v2 / TICKS_PER_REV * 60.0;
-    double rpm = (rpm1 + rpm2) / 2.0;
+    // The Flywheel encoder ONLY, as in the team's code. flywheel_2's encoder is not connected on
+    // this robot, so averaging the two halved the reading.
+    double f = RobotConstants.Shoot.RPM_FILTER;
+    filteredRpm = f * filteredRpm + (1 - f) * rpm1;
+    double rpm = filteredRpm;
     double amps1 = m1.getCurrent(CurrentUnit.AMPS), amps2 = m2.getCurrent(CurrentUnit.AMPS);
 
     if (stage == Stage.DIRECTION) {
@@ -227,19 +216,16 @@ public class T13_ShooterTuner extends OpMode {
       if (l2 && !pL2) { targetRpm = Math.max(0, targetRpm - RPM_STEP); markTargetChange(); }
       if (up && !pUp)     selected = (selected + gains.length - 1) % gains.length;
       if (down && !pDown) selected = (selected + 1) % gains.length;
-      if (rb && !pRB) gainStep = Math.min(10.0, gainStep * 10);
-      if (lb && !pLB) gainStep = Math.max(0.001, gainStep / 10);
-      boolean gainChanged = false;
-      if (right && !pRight) { gains[selected] += gainStep; gainChanged = true; }
-      if (left && !pLeft)   { gains[selected] = Math.max(0, gains[selected] - gainStep); gainChanged = true; }
-      if (gainChanged) applyPidf();
+      if (rb && !pRB) gainStep = Math.min(0.001, gainStep * 10);
+      if (lb && !pLB) gainStep = Math.max(0.000001, gainStep / 10);
+      if (right && !pRight) gains[selected] += gainStep;
+      if (left && !pLeft)   gains[selected] = Math.max(0, gains[selected] - gainStep);
       if (ls && !pLS) markTargetChange();
 
-      // Safety: near-stall current or encoders disagreeing = cut power
+      // Safety: near-stall current = cut power
       if ((on || ceilingActive) && fault == null) {
         String problem = null;
         if (amps1 > AMP_LIMIT || amps2 > AMP_LIMIT) problem = "CURRENT near stall";
-        else if (Math.abs(rpm1 - rpm2) > MISMATCH_RPM) problem = "ENCODERS DISAGREE (fighting or slipping?)";
         if (problem != null) {
           if (faultStartNano == 0) faultStartNano = System.nanoTime();
           if ((System.nanoTime() - faultStartNano) / 1e9 > FAULT_SEC) fault = problem;
@@ -257,15 +243,10 @@ public class T13_ShooterTuner extends OpMode {
         ceilingSmoothed = rpm;
         ceilingPeak = -1;
         ceilingLastNano = System.nanoTime();
-        m1.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-        m2.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
       } else if (!ceilingHeld && ceilingActive) {
         ceilingActive = false;
-        m1.setPower(0);                  // coast down (FLOAT) before re-entering velocity mode
+        m1.setPower(0);                  // coast down (FLOAT)
         m2.setPower(0);
-        m1.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        m2.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-        applyPidf();                     // a mode change can revert the coefficients
       }
 
       double tgt = target();
@@ -285,9 +266,13 @@ public class T13_ShooterTuner extends OpMode {
           ceilingVolts = batteryVolts();
         }
       } else if (on && fault == null) {
-        double tps = tgt / 60.0 * TICKS_PER_REV;   // motor ticks/sec
-        m1.setVelocity(tps);
-        m2.setVelocity(tps);
+        // The team's FF+P: one loop, one encoder, the same power to both motors.
+        double volts = batteryVolts();
+        if (volts < 6) volts = 12.0;
+        double power = gains[0] * tgt * (12.0 / volts) + gains[1] * (tgt - rpm);
+        power = Math.max(0, Math.min(1, power));
+        m1.setPower(power);
+        m2.setPower(power);
         ready = Math.abs(rpm - tgt) <= RobotConstants.Shoot.RPM_TOLERANCE;
 
         if (!reached && ready) { reached = true; reachSec = (System.nanoTime() - changeNano) / 1e9; }
@@ -306,15 +291,15 @@ public class T13_ShooterTuner extends OpMode {
       telemetry.addLine("=== STAGE 2: RUN (GP1 Share/Back = direction stage) ===");
       telemetry.addData("Flywheel", state);
       telemetry.addData("Target (R2/L2)", "%.0f%s", tgt, stepLow ? "  [STEP LOW]" : "");
-      telemetry.addData("Actual (avg)", "%.0f   error %+.0f", rpm, rpm - tgt);
-      telemetry.addData("Motor 1 / 2 RPM", "%.0f / %.0f", rpm1, rpm2);
+      telemetry.addData("Actual (Flywheel encoder)", "%.0f   error %+.0f", rpm, rpm - tgt);
+      telemetry.addData("Motor 1 / 2 RPM", "%.0f / %.0f  (motor 2 encoder unused)", rpm1, rpm2);
       telemetry.addData("Motor 1 / 2 amps", "%.1f / %.1f", amps1, amps2);
       telemetry.addLine();
-      telemetry.addLine("--- PIDF (D-pad up/down select, right/left change) ---");
+      telemetry.addLine("--- FF+P (D-pad up/down select, right/left change) ---");
       for (int i = 0; i < gains.length; i++) {
-        telemetry.addData((i == selected ? "> " : "  ") + gainNames[i], "%.4f", gains[i]);
+        telemetry.addData((i == selected ? "> " : "  ") + gainNames[i], "%.6f", gains[i]);
       }
-      telemetry.addData("Step (R1/L1)", "%.3f", gainStep);
+      telemetry.addData("Step (R1/L1)", "%.6f", gainStep);
       telemetry.addLine();
       telemetry.addData("Time to READY", reachSec < 0 ? "-" : String.format("%.2f s", reachSec));
       telemetry.addData("Overshoot", reached ? String.format("%+.0f RPM", overshoot) : "-");

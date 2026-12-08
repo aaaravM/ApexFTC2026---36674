@@ -60,10 +60,13 @@ harder to chase than never arriving. Then mark the ring and press Y once: the tu
 power for a fixed burst (0.25 s, RT/LT to change) and stops by itself. Enter the angle it turned.
 Aim for 60–150°; lengthen the burst if it turned less.
 
-**T17** — the robot has no kicker, so a shot is a burst of the transfer belt. **Flywheel on**
-(Y, aim the robot at a wall or net), load the balls with the front one just short of the wheel,
-wait for READY, press A and count: one press must send exactly **one** ball. Two means
-`FEED_PULSE_MS` is too long (LT); none means too short (RT).
+**T17** — the robot has no kicker, so a shot is a burst of **intake + transfer together** (as the
+team's own `Shoot4Auto` feeds), and the burst stops by itself the moment the flywheel RPM dips
+(the ball went through). Buttons match ApexTeleOp: hold **RB** to load until the front ball almost
+touches the wheel, **A** for the flywheel (starts at 2350 rpm), wait for **READY** (the controller
+buzzes), press **RT** once and count. One press must send exactly **one** ball. Two means
+`FEED_PULSE_MS` is too long (d-pad left); none means too short (d-pad right). The screen says
+whether each burst ended on the dip or on the timer. **B** stops everything.
 
 **T13** — put the measured ceiling in `MAX_FLYWHEEL_RPM`. It is the in-range test for every shot, so
 if it is optimistic the ballistics will call shots valid that the wheel can never reach, and the
@@ -131,7 +134,7 @@ POLLEN.
 | Item 3 stuck on NO | Camera not streaming, or the HIVE is outside the sweep |
 | `NO SOLUTION: out of range` | Too far, or `MAX_FLYWHEEL_RPM` is above what the wheel reaches |
 | `SPINNING` forever | Flywheel never settles — check the fault line below it |
-| `FLYWHEELS DISAGREE` | `REVERSE_FLYWHEEL_2` is wrong; the two motors are fighting |
+| `NO SPEED READING` | Flywheel has power but its encoder reads ~0: check the `Flywheel` motor's encoder cable |
 | `JAMMED?` | Ball stuck against the wheel; held for 1.5 s before it reports |
 | `TURRET +12.3 deg` | Still slewing. If it never settles, `KS`/`KP_RATE` need T16 |
 | Fires 0 shots, still parks | Working as designed — the timers guarantee LEAVE + PARK |

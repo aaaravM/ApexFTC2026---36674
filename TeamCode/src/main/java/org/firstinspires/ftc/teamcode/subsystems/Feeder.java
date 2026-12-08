@@ -61,12 +61,17 @@ public class Feeder {
     /** Null when no kicker is configured; the belt then feeds by itself. */
     private final Servo kicker;
     private final DcMotorEx transfer;
+    /** "intakemain". Runs with the transfer on every belt shot, as the team's feedOn() does. */
+    private final DcMotorEx intake;
+    /** Optional. When set, a belt burst ends the moment the flywheel dips (ball went through). */
+    private final Shooter shooter;
 
     private State state = State.IDLE;
     private long stateEnteredNano;
     private int queued;
     private int shotsFired;
     private boolean transferRunning;
+    private String lastBurstEnd = "-";
 
     // Start as the committed constants. Only T17 changes them, so it can fire through this real
     // state machine with positions that have not been written into RobotConstants yet.
@@ -75,10 +80,26 @@ public class Feeder {
     private double kickMs = RobotConstants.Feed.KICK_MS;
     private double pulseMs = RobotConstants.Feed.FEED_PULSE_MS;
 
-    public Feeder(HardwareMap hardwareMap) {
+    public Feeder(HardwareMap hardwareMap) { this(hardwareMap, null); }
+
+    /**
+     * @param shooter if given, each belt burst stops as soon as the flywheel RPM dips by
+     *                {@link RobotConstants.Feed#DIP_RPM}, instead of always running the full
+     *                {@link RobotConstants.Feed#FEED_PULSE_MS}.
+     */
+    public Feeder(HardwareMap hardwareMap, Shooter shooter) {
+        this.shooter = shooter;
         // tryGet, not get: with no kicker configured, get() threw at INIT and took T17 and
         // TIP AUTO down with it.
         kicker = hardwareMap.tryGet(Servo.class, RobotConstants.Names.KICKER);
+
+        // The team's working code (Shoot4Auto feedOn, 2026-12-07) feeds with the transfer AND the
+        // intake on together: the transfer alone does not move the balls.
+        intake = hardwareMap.tryGet(DcMotorEx.class, RobotConstants.Names.INTAKE);
+        if (intake != null) {
+            intake.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            intake.setPower(0);
+        }
 
         // NOTE: "transfer" is a DcMotorEx on this robot, not a CRServo. TeleOpMain used to fetch it
         // as CRServo and threw at init the moment it was enabled; TeleOpBasic, T7 and T13 all fetch
@@ -138,6 +159,28 @@ public class Feeder {
         transferRunning = power != 0;
     }
 
+    /**
+     * Hand loading: transfer at full power and the intake with it, both the same way.
+     * {@code direction} +1 = toward the flywheel, -1 = backward, 0 = stop. Ignored mid-shot.
+     */
+    public void manualFeed(int direction) {
+        if (busy()) return;
+        int d = Integer.signum(direction);
+        setFeed(d * RobotConstants.Feed.TRANSFER_POWER, d * Intake.MAIN_POWER);
+    }
+
+    private void setFeed(double transferPower, double intakePower) {
+        transfer.setPower(transferPower);
+        if (intake != null) intake.setPower(intakePower);
+        transferRunning = transferPower != 0;
+    }
+
+    /** True if the intake motor was found, so feeding runs both stages. */
+    public boolean hasIntake() { return intake != null; }
+
+    /** How the last belt burst ended: "flywheel dip", "time limit", or "-" before the first. */
+    public String getLastBurstEnd() { return lastBurstEnd; }
+
     public boolean isTransferRunning() { return transferRunning; }
 
     // ==============================================================================================
@@ -177,8 +220,7 @@ public class Feeder {
             if (kicker != null) {
                 kicker.setPosition(homePos);
             } else {
-                transfer.setPower(0);
-                transferRunning = false;
+                setFeed(0, 0);
             }
             state = State.RETURNING;
             stateEnteredNano = System.nanoTime();
@@ -205,23 +247,31 @@ public class Feeder {
                     if (kicker != null) {
                         kicker.setPosition(kickPos);
                     } else {
-                        // Belt mode: the burst IS the shot.
-                        transfer.setPower(RobotConstants.Feed.TRANSFER_POWER);
-                        transferRunning = true;
+                        // Belt mode: the burst IS the shot. Transfer + intake, as feedOn().
+                        setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
                     }
                     state = State.KICKING;
                     stateEnteredNano = System.nanoTime();
                 }
                 break;
 
-            case KICKING:
-                if (elapsedMs >= (kicker != null ? kickMs : pulseMs)) {
+            case KICKING: {
+                boolean done;
+                if (kicker != null) {
+                    done = elapsedMs >= kickMs;
+                } else if (flywheelDipped()) {
+                    done = true;
+                    lastBurstEnd = String.format("flywheel dip after %.0f ms", elapsedMs);
+                } else {
+                    done = elapsedMs >= pulseMs;
+                    if (done) lastBurstEnd = String.format("time limit %.0f ms (no dip seen)", pulseMs);
+                }
+                if (done) {
                     if (kicker != null) {
                         kicker.setPosition(homePos);
                     } else {
                         // BRAKE holds the next ball back while the flywheel recovers.
-                        transfer.setPower(0);
-                        transferRunning = false;
+                        setFeed(0, 0);
                     }
                     state = State.RETURNING;
                     stateEnteredNano = System.nanoTime();
@@ -230,6 +280,7 @@ public class Feeder {
                     shotsFired++;
                 }
                 break;
+            }
 
             case RETURNING:
                 if (elapsedMs >= RobotConstants.Feed.RETURN_MS) {
@@ -238,6 +289,12 @@ public class Feeder {
                 }
                 break;
         }
+    }
+
+    /** The ball hit the wheel: speed fell DIP_RPM below target. Needs a shooter that is running. */
+    private boolean flywheelDipped() {
+        if (shooter == null || shooter.getTargetRpm() <= 0) return false;
+        return shooter.getTargetRpm() - shooter.getCurrentRpm() > RobotConstants.Feed.DIP_RPM;
     }
 
     public String getStatusText() {
