@@ -102,6 +102,10 @@ public class T16_TurretServoCal extends LinearOpMode {
             if (dt <= 0 || dt > 0.25) dt = 0.02;
 
             // ---- Stage 1: ramp to find the stiction floor --------------------------------
+            // Every new press starts from ZERO. It used to resume from wherever the last attempt
+            // stopped, so each repeat "from a different angle" began at the previous answer and
+            // could only report the same value or a higher one -- not a fresh measurement.
+            if (gamepad1.right_bumper && !rbWas) ramp = 0;
             if (gamepad1.right_bumper) {
                 ramp = Math.min(1.0, ramp + RAMP_PER_SEC * dt);
                 turret.setRawPower(sweepLeft ? ramp : -ramp);
@@ -144,13 +148,18 @@ public class T16_TurretServoCal extends LinearOpMode {
 
             // ---- Report -----------------------------------------------------------------
             telemetry.addLine("STAGE 1 -- KS (hold R1, release on first creep)");
+            telemetry.addData("  direction (X)", sweepLeft ? "LEFT / CCW" : "RIGHT / CW");
             telemetry.addData("  ramp now", "%.3f", ramp);
             if (ksCandidate >= 0) {
                 telemetry.addData("  KS measured", "%.3f   (committed: %.3f)",
                         ksCandidate, RobotConstants.Turret.KS);
-                telemetry.addLine("  Repeat from 3-4 different angles and KEEP THE LARGEST.");
+                telemetry.addLine("  Repeat from 3-4 angles, BOTH directions, KEEP THE LARGEST.");
             } else {
                 telemetry.addLine("  not measured yet");
+            }
+            if (ramp > 0.4) {
+                telemetry.addLine("  Still not moving past 0.4? The servos are probably FIGHTING:");
+                telemetry.addLine("  stop and run T14 before measuring anything here.");
             }
             telemetry.addLine();
 

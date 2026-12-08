@@ -564,9 +564,17 @@ public final class RobotConstants {
         public static final double PWM_MIN_US = 1000;
         public static final double PWM_MAX_US = 2000;
 
-        /** Found with T14: each servo alone must turn the turret the SAME way. */
+        /**
+         * Each servo alone must turn the turret the SAME way. Confirm with T14, which now starts
+         * from these two values: if the turret buzzes or stalls with both running, they are
+         * fighting -- flip ONE of them.
+         *
+         * <p>2026-12-07: servo 2 was set true, and on the robot the two servos turned opposite ways
+         * and the turret did not move at all, so servo 2 is no longer reversed. If the turret now
+         * turns but LEFT and RIGHT are swapped, flip BOTH flags; if it fights again, flip back.
+         */
         public static final boolean REVERSE_SERVO_1 = false;
-        public static final boolean REVERSE_SERVO_2 = true;
+        public static final boolean REVERSE_SERVO_2 = false;
 
         // ---- Control -------------------------------------------------------------------------
 

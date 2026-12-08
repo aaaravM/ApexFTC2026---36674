@@ -26,9 +26,15 @@ import org.firstinspires.ftc.teamcode.subsystems.Feeder;
  * </ul>
  *
  * <h2>Then check it feeds ONE ball, not a handful</h2>
- * Load the hopper, press <b>A</b>, and count. One press must equal exactly one ball leaving. If
- * two go, {@code KICK_MS} is too long or {@code HOME} is not clearing the path. If none goes,
- * {@code KICK} is too shallow or {@code KICK_MS} too short.
+ * Load the hopper, turn the transfer ON with <b>right bumper</b> (the auto runs it the whole time
+ * it shoots, so test it that way), press <b>A</b>, and count. One press must equal exactly one
+ * ball leaving. If two go, {@code KICK_MS} is too long or {@code HOME} is not clearing the path.
+ * If none goes, {@code KICK} is too shallow or {@code KICK_MS} too short. If balls pass with NO
+ * press while the transfer runs, nothing is holding them back from the wheel at HOME -- that is
+ * a mechanical problem the auto cannot work around.
+ *
+ * <p>A fires with the HOME, KICK and KICK_MS shown on screen, including ones set this session and
+ * not yet written into the code, so you can set a position and test it straight away.
  *
  * <p>This is the behaviour the autonomous depends on: the HIVE tips at three POLLEN and the robot
  * starts with four, so "about a second of transfer power" either wastes the spare or throws two
@@ -41,7 +47,9 @@ import org.firstinspires.ftc.teamcode.subsystems.Feeder;
  *   X                store live position as HOME
  *   Y                store live position as KICK
  *   A                fire ONE ball through the real state machine
- *   right bumper     transfer belt forward (hold)
+ *   right trigger    KICK_MS + 10
+ *   left trigger     KICK_MS - 10
+ *   right bumper     transfer belt forward ON / OFF (toggle, as in the auto)
  *   left bumper      transfer belt reverse (hold), to clear a jam
  *   B                reset the shot counter
  * </pre>
@@ -68,10 +76,13 @@ public class T17_FeederTest extends LinearOpMode {
         double live = RobotConstants.Feed.KICKER_HOME;
         double home = RobotConstants.Feed.KICKER_HOME;
         double kick = RobotConstants.Feed.KICKER_KICK;
+        double kickMs = RobotConstants.Feed.KICK_MS;
         boolean directDrive = true;
+        boolean transferOn = false;
 
         boolean upWas = false, downWas = false, leftWas = false, rightWas = false;
         boolean xWas = false, yWas = false, aWas = false, bWas = false;
+        boolean rbWas = false, rtWas = false, ltWas = false;
 
         while (opModeIsActive()) {
             if (gamepad1.dpad_up && !upWas)       { live = Math.min(1, live + 0.01); directDrive = true; }
@@ -88,17 +99,32 @@ public class T17_FeederTest extends LinearOpMode {
             if (gamepad1.y && !yWas) kick = live;
             yWas = gamepad1.y;
 
+            boolean rt = gamepad1.right_trigger > 0.5, lt = gamepad1.left_trigger > 0.5;
+            if (rt && !rtWas) kickMs += 10;
+            rtWas = rt;
+            if (lt && !ltWas) kickMs = Math.max(10, kickMs - 10);
+            ltWas = lt;
+
+            // The real Feeder fires with what is on screen. It used to fire with the COMMITTED
+            // HOME/KICK no matter what X and Y had stored, so "set the positions, then press A"
+            // tested the old numbers and only looked like it tested the new ones.
+            feeder.setKickerPositions(home, kick);
+            feeder.setKickMs(kickMs);
+
             // A hands control to the real Feeder, so what is being tested is the production state
-            // machine and the committed KICK_MS / RETURN_MS, not a hand-rolled approximation.
+            // machine and RETURN_MS, not a hand-rolled approximation.
             if (gamepad1.a && !aWas) { directDrive = false; feeder.requestShot(); }
             aWas = gamepad1.a;
 
             if (gamepad1.b && !bWas) feeder.resetCount();
             bWas = gamepad1.b;
 
-            if (gamepad1.right_bumper)     feeder.runTransfer();
-            else if (gamepad1.left_bumper) feeder.reverseTransfer();
-            else                           feeder.stopTransfer();
+            if (gamepad1.right_bumper && !rbWas) transferOn = !transferOn;
+            rbWas = gamepad1.right_bumper;
+
+            if (gamepad1.left_bumper) feeder.reverseTransfer();
+            else if (transferOn)      feeder.runTransfer();
+            else                      feeder.stopTransfer();
 
             if (directDrive && feeder.isIdle()) kicker.setPosition(live);
             feeder.update();
@@ -113,13 +139,18 @@ public class T17_FeederTest extends LinearOpMode {
                     RobotConstants.Feed.KICKER_KICK,
                     Math.abs(kick - RobotConstants.Feed.KICKER_KICK) > 1e-9 ? "  CHANGED" : "");
             telemetry.addLine();
+            telemetry.addData("KICK_MS (RT/LT)", "%.0f   committed %.0f%s", kickMs,
+                    RobotConstants.Feed.KICK_MS,
+                    Math.abs(kickMs - RobotConstants.Feed.KICK_MS) > 1e-9 ? "  CHANGED" : "");
+            telemetry.addData("RETURN_MS", "%.0f", RobotConstants.Feed.RETURN_MS);
+            telemetry.addData("Transfer (RB toggle)", gamepad1.left_bumper ? "REVERSE"
+                    : transferOn ? "ON (as in the auto)" : "off");
             telemetry.addData("Feeder", feeder.getStatusText());
-            telemetry.addData("KICK_MS / RETURN_MS", "%.0f / %.0f",
-                    RobotConstants.Feed.KICK_MS, RobotConstants.Feed.RETURN_MS);
             telemetry.addLine();
-            telemetry.addLine("A must send exactly ONE ball. Two means KICK_MS too long or");
-            telemetry.addLine("HOME not clearing the path; none means KICK too shallow.");
-            telemetry.addLine("Write HOME and KICK into RobotConstants.Feed -- nothing is saved.");
+            telemetry.addLine("Transfer ON, then A must send exactly ONE ball. Two means");
+            telemetry.addLine("KICK_MS too long or HOME not clearing the path; none means");
+            telemetry.addLine("KICK too shallow or KICK_MS too short.");
+            telemetry.addLine("Write HOME, KICK, KICK_MS into RobotConstants.Feed -- nothing is saved.");
             telemetry.update();
         }
 

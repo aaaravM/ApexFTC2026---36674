@@ -4,6 +4,7 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServoImplEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.PwmControl;
 
 import org.firstinspires.ftc.teamcode.RobotConstants;
 
@@ -23,7 +24,11 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
 public class T14_TurretServoTest extends OpMode {
 
   private CRServoImplEx s1, s2;
-  private boolean rev1 = false, rev2 = false;
+  // Start from the COMMITTED directions, so "no buzzing" here means the real Turret class (T16,
+  // TeleOp, the auto) will not buzz either. This used to start at false/false regardless, so T14
+  // tested a configuration nothing else on the robot used.
+  private boolean rev1 = RobotConstants.Turret.REVERSE_SERVO_1;
+  private boolean rev2 = RobotConstants.Turret.REVERSE_SERVO_2;
   private double power = 0.3;
 
   private long holdStartNano = 0;
@@ -36,6 +41,11 @@ public class T14_TurretServoTest extends OpMode {
   public void init() {
     s1 = hardwareMap.get(CRServoImplEx.class, RobotConstants.Names.TURRET_1);
     s2 = hardwareMap.get(CRServoImplEx.class, RobotConstants.Names.TURRET_2);
+    // Same PWM range as the Turret subsystem, so a power here means the same speed there.
+    s1.setPwmRange(new PwmControl.PwmRange(
+        RobotConstants.Turret.PWM_MIN_US, RobotConstants.Turret.PWM_MAX_US));
+    s2.setPwmRange(new PwmControl.PwmRange(
+        RobotConstants.Turret.PWM_MIN_US, RobotConstants.Turret.PWM_MAX_US));
     applyDirections();
     telemetry.addLine("T14 ready. Turret should start pointing straight ahead, away from its limits.");
     telemetry.update();
@@ -96,6 +106,16 @@ public class T14_TurretServoTest extends OpMode {
     telemetry.addLine();
     telemetry.addLine("Goal: each servo ALONE turns the turret the same way;");
     telemetry.addLine("both together turn it LEFT on D-pad left, smoothly, no buzzing.");
+    telemetry.addLine("Fighting (buzz/stall) -> flip ONE servo.");
+    telemetry.addLine("Smooth but D-pad left turns RIGHT -> flip BOTH.");
+    telemetry.addLine();
+    boolean changed = rev1 != RobotConstants.Turret.REVERSE_SERVO_1
+        || rev2 != RobotConstants.Turret.REVERSE_SERVO_2;
+    telemetry.addLine(changed
+        ? "CHANGED -- write into RobotConstants.Turret and rebuild:"
+        : "Matches RobotConstants.Turret:");
+    telemetry.addLine("  REVERSE_SERVO_1 = " + rev1 + ";");
+    telemetry.addLine("  REVERSE_SERVO_2 = " + rev2 + ";");
     telemetry.update();
   }
 

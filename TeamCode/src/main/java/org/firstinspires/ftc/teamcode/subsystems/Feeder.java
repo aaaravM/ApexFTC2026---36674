@@ -53,6 +53,12 @@ public class Feeder {
     private int shotsFired;
     private boolean transferRunning;
 
+    // Start as the committed constants. Only T17 changes them, so it can fire through this real
+    // state machine with positions that have not been written into RobotConstants yet.
+    private double homePos = RobotConstants.Feed.KICKER_HOME;
+    private double kickPos = RobotConstants.Feed.KICKER_KICK;
+    private double kickMs = RobotConstants.Feed.KICK_MS;
+
     public Feeder(HardwareMap hardwareMap) {
         kicker = hardwareMap.get(Servo.class, RobotConstants.Names.KICKER);
 
@@ -63,7 +69,7 @@ public class Feeder {
         transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
 
-        kicker.setPosition(RobotConstants.Feed.KICKER_HOME);
+        kicker.setPosition(homePos);
         stopTransfer();
     }
 
@@ -90,6 +96,21 @@ public class Feeder {
     public boolean isTransferRunning() { return transferRunning; }
 
     // ==============================================================================================
+    // Tuning overrides (T17 only -- matches and the auto use the RobotConstants values)
+    // ==============================================================================================
+
+    /** Use these kicker positions instead of the committed ones. Takes effect on the next move. */
+    public void setKickerPositions(double home, double kick) {
+        homePos = home;
+        kickPos = kick;
+    }
+
+    /** Use this kick duration instead of {@link RobotConstants.Feed#KICK_MS}. */
+    public void setKickMs(double ms) { kickMs = Math.max(0, ms); }
+
+    public double getKickMs() { return kickMs; }
+
+    // ==============================================================================================
     // Shots
     // ==============================================================================================
 
@@ -103,7 +124,7 @@ public class Feeder {
     public void cancelQueued() {
         queued = 0;
         if (state != State.IDLE) {
-            kicker.setPosition(RobotConstants.Feed.KICKER_HOME);
+            kicker.setPosition(homePos);
             state = State.RETURNING;
             stateEnteredNano = System.nanoTime();
         }
@@ -126,15 +147,15 @@ public class Feeder {
             case IDLE:
                 if (queued > 0) {
                     queued--;
-                    kicker.setPosition(RobotConstants.Feed.KICKER_KICK);
+                    kicker.setPosition(kickPos);
                     state = State.KICKING;
                     stateEnteredNano = System.nanoTime();
                 }
                 break;
 
             case KICKING:
-                if (elapsedMs >= RobotConstants.Feed.KICK_MS) {
-                    kicker.setPosition(RobotConstants.Feed.KICKER_HOME);
+                if (elapsedMs >= kickMs) {
+                    kicker.setPosition(homePos);
                     state = State.RETURNING;
                     stateEnteredNano = System.nanoTime();
                     // Counted on the way out rather than on the way back, so a shot is reported

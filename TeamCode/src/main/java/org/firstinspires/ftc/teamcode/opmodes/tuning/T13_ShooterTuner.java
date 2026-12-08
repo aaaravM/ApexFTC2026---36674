@@ -5,6 +5,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 import org.firstinspires.ftc.teamcode.RobotConstants;
@@ -21,6 +22,9 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
  *     Circle = on/off   Cross = step test   R2/L2 = target RPM +/- 25
  *     D-pad up/down = select gain   D-pad right/left = gain +/-   R1/L1 = step x10 / /10
  *     Left stick button = reset metrics
+ *     Hold Triangle = CEILING TEST: full power (ramped in over 1 s), no velocity loop. Hold until
+ *       the RPM stops climbing (3-4 s). This is the real max RPM for MAX_FLYWHEEL_RPM; the R2
+ *       target is clamped AT the current MAX_FLYWHEEL_RPM, so it can never show you the ceiling.
  *
  * GAMEPAD 2 - INTAKE + TRANSFER (both stages, hold to run)
  *   Cross / Circle = intake in / reverse      Square / Triangle = transfer up / reverse
@@ -65,6 +69,16 @@ public class T13_ShooterTuner extends OpMode {
   private long changeNano = 0;
   private boolean reached = false;
   private double reachSec = -1, overshoot = 0, lowestAfterReach = Double.MAX_VALUE;
+
+  // Ceiling test (Stage 2, hold Triangle)
+  private static final double CEILING_RAMP_PER_SEC = 1.0;  // 0 -> full power in 1 s, no stall spike
+  private static final double CEILING_HEADROOM = 0.90;     // see the telemetry note
+  private boolean ceilingActive = false;
+  private double ceilingPower = 0;
+  private double ceilingSmoothed = 0;
+  private double ceilingPeak = -1;
+  private double ceilingVolts = 0;
+  private long ceilingLastNano = 0;
 
   // Intake / transfer
   private double intakePower = 0.8;
@@ -114,6 +128,16 @@ public class T13_ShooterTuner extends OpMode {
     m2.setPower(0);
   }
 
+  /** Lowest non-zero hub voltage, i.e. the battery under load. */
+  private double batteryVolts() {
+    double volts = Double.POSITIVE_INFINITY;
+    for (VoltageSensor vs : hardwareMap.voltageSensor) {
+      double v = vs.getVoltage();
+      if (v > 0) volts = Math.min(volts, v);
+    }
+    return volts == Double.POSITIVE_INFINITY ? 0 : volts;
+  }
+
   private double target() {
     return stepLow ? targetRpm * 0.6 : targetRpm;
   }
@@ -140,6 +164,7 @@ public class T13_ShooterTuner extends OpMode {
       stopFlywheel();
       on = false;
       fault = null;
+      ceilingActive = false;   // the branches below set the run mode for the new stage
       if (stage == Stage.DIRECTION) {
         stage = Stage.RUN;
         m1.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
@@ -184,6 +209,12 @@ public class T13_ShooterTuner extends OpMode {
       telemetry.addData("Encoders", agree);
       telemetry.addLine("Goal: each motor alone spins the flywheel the LAUNCHING way,");
       telemetry.addLine("both RPMs positive, encoders AGREE.");
+      boolean changed = rev1 != RobotConstants.Shoot.REVERSE_FLYWHEEL
+          || rev2 != RobotConstants.Shoot.REVERSE_FLYWHEEL_2;
+      telemetry.addLine(changed ? "CHANGED -- write into RobotConstants.Shoot and rebuild:"
+          : "Matches RobotConstants.Shoot:");
+      telemetry.addLine("  REVERSE_FLYWHEEL   = " + rev1 + ";");
+      telemetry.addLine("  REVERSE_FLYWHEEL_2 = " + rev2 + ";");
 
     } else {
       // ================= STAGE 2: RUN =================
@@ -205,7 +236,7 @@ public class T13_ShooterTuner extends OpMode {
       if (ls && !pLS) markTargetChange();
 
       // Safety: near-stall current or encoders disagreeing = cut power
-      if (on && fault == null) {
+      if ((on || ceilingActive) && fault == null) {
         String problem = null;
         if (amps1 > AMP_LIMIT || amps2 > AMP_LIMIT) problem = "CURRENT near stall";
         else if (Math.abs(rpm1 - rpm2) > MISMATCH_RPM) problem = "ENCODERS DISAGREE (fighting or slipping?)";
@@ -217,9 +248,43 @@ public class T13_ShooterTuner extends OpMode {
         }
       }
 
+      // ---- Ceiling test: open-loop full power, measure where the wheel tops out ----
+      boolean ceilingHeld = y && fault == null;
+      if (ceilingHeld && !ceilingActive) {
+        on = false;                      // the velocity loop is off for the whole test
+        ceilingActive = true;
+        ceilingPower = 0;
+        ceilingSmoothed = rpm;
+        ceilingPeak = -1;
+        ceilingLastNano = System.nanoTime();
+        m1.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        m2.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+      } else if (!ceilingHeld && ceilingActive) {
+        ceilingActive = false;
+        m1.setPower(0);                  // coast down (FLOAT) before re-entering velocity mode
+        m2.setPower(0);
+        m1.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        m2.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        applyPidf();                     // a mode change can revert the coefficients
+      }
+
       double tgt = target();
       boolean ready = false;
-      if (on && fault == null) {
+      if (ceilingActive) {
+        long nowNano = System.nanoTime();
+        double dt = (nowNano - ceilingLastNano) / 1e9;
+        ceilingLastNano = nowNano;
+        if (dt <= 0 || dt > 0.25) dt = 0.02;
+        ceilingPower = Math.min(1.0, ceilingPower + CEILING_RAMP_PER_SEC * dt);
+        m1.setPower(ceilingPower);
+        m2.setPower(ceilingPower);
+        // Smooth over ~10 loops: one 56-count/rev reading is too coarse to call a maximum.
+        ceilingSmoothed += 0.1 * (rpm - ceilingSmoothed);
+        if (ceilingPower >= 1.0 && ceilingSmoothed > ceilingPeak) {
+          ceilingPeak = ceilingSmoothed;
+          ceilingVolts = batteryVolts();
+        }
+      } else if (on && fault == null) {
         double tps = tgt / 60.0 * TICKS_PER_REV;   // motor ticks/sec
         m1.setVelocity(tps);
         m2.setVelocity(tps);
@@ -235,6 +300,7 @@ public class T13_ShooterTuner extends OpMode {
       }
 
       String state = fault != null ? "FAULT: " + fault + " (Circle clears)"
+          : ceilingActive ? String.format("CEILING TEST  power %.2f", ceilingPower)
           : !on ? "OFF (Circle)" : (ready ? "READY" : "spinning...");
 
       telemetry.addLine("=== STAGE 2: RUN (GP1 Share/Back = direction stage) ===");
@@ -253,6 +319,22 @@ public class T13_ShooterTuner extends OpMode {
       telemetry.addData("Time to READY", reachSec < 0 ? "-" : String.format("%.2f s", reachSec));
       telemetry.addData("Overshoot", reached ? String.format("%+.0f RPM", overshoot) : "-");
       telemetry.addData("Lowest after READY", lowestAfterReach == Double.MAX_VALUE ? "-" : String.format("%.0f", lowestAfterReach));
+      telemetry.addLine();
+      telemetry.addLine("--- CEILING TEST (hold Triangle until RPM stops climbing) ---");
+      if (ceilingActive && ceilingPower < 1.0) {
+        telemetry.addLine("  ramping up...");
+      } else if (ceilingPeak > 0) {
+        telemetry.addData("  Max flywheel RPM", "%.0f   at %.1f V battery", ceilingPeak, ceilingVolts);
+        telemetry.addData("  Put in MAX_FLYWHEEL_RPM", "%.0f   (committed %.0f)",
+            ceilingPeak * CEILING_HEADROOM, RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
+        telemetry.addLine("  That is 90% of max: the velocity loop needs room to recover after");
+        telemetry.addLine("  each ball, and the battery sags during a match. Test on a charged");
+        telemetry.addLine("  battery (12.5 V+).");
+      } else if (ceilingPeak == -1 && !ceilingActive) {
+        telemetry.addLine("  not measured yet");
+      } else {
+        telemetry.addLine("  RPM is negative or zero: fix directions in Stage 1 first.");
+      }
     }
 
     // ================= GAMEPAD 2: INTAKE + TRANSFER (both stages) =================
