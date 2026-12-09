@@ -74,6 +74,10 @@ public class T18_AimShootTest extends OpMode {
     private String note = "";
     private int ledState = -1;
 
+    // ---- Turret-direction check ----
+    private double prevBearing, prevPower;
+    private int wrongWay;
+
     // ---- Edge detection ----
     private final Gamepad prev1 = new Gamepad();
     private final Gamepad prev2 = new Gamepad();
@@ -168,6 +172,7 @@ public class T18_AimShootTest extends OpMode {
 
         aim.setAimingEnabled(aimOn);
         aim.update();          // turret + flywheel (calls shooter.update())
+        checkTurretDirection();
         fire();
         feeder.update();
 
@@ -278,6 +283,26 @@ public class T18_AimShootTest extends OpMode {
         else                           feeder.manualTransfer(0);
     }
 
+    /**
+     * Catches a turret wired / flagged backwards: it pushes toward the target, yet the target gets
+     * FARTHER off-centre frame after frame. A correct turret makes the error shrink.
+     */
+    private void checkTurretDirection() {
+        if (!hiveTracker.isNewSighting()) return;
+        double bearing = hiveTracker.getLastBearingDeg();
+        boolean usable = aimOn && !aim.isTurretManual()
+                && Math.abs(odometry.getHeadingVelRad()) < 0.3       // chassis not spinning
+                && Math.abs(prevPower) > RobotConstants.Turret.KS + 0.02
+                && Math.abs(prevBearing) > 4
+                && Math.signum(prevPower) == Math.signum(prevBearing); // was pushing toward it
+        if (usable && Math.signum(bearing) == Math.signum(prevBearing)) {
+            if (Math.abs(bearing) > Math.abs(prevBearing) + 1) wrongWay++;
+            else if (Math.abs(bearing) < Math.abs(prevBearing) - 1) wrongWay = Math.max(0, wrongWay - 2);
+        }
+        prevBearing = bearing;
+        prevPower = turret.getAppliedPower();
+    }
+
     /** RT tap = shoot when READY. LT held while tapping RT = shoot NOW (skip the aim checks). */
     private void fire() {
         boolean rtPressed = false;
@@ -354,6 +379,9 @@ public class T18_AimShootTest extends OpMode {
         else if (aim.isTurretManual())       status = "TURRET BY HAND (let go of the stick)";
         else                                 status = aim.getReadinessText();
         telemetry.addLine(status);
+        if (wrongWay >= 4) {
+            telemetry.addLine("!!! TURRET SEEMS TO TURN THE WRONG WAY -- press B, tell coach !!!");
+        }
         telemetry.addLine();
 
         // ---- Aim bar: where the turret points vs where it should ----
@@ -445,6 +473,8 @@ public class T18_AimShootTest extends OpMode {
             if (c.ftcPose == null) why = "no pose";
             else if (c.percentClusterFound < RobotConstants.Hive.MIN_PERCENT_CLUSTER_FOUND) why = "too few tags";
             else if (known != null && known.alliance != RobotConstants.alliance) why = "other alliance";
+            else if (c.metadata.shortName.equals(hiveTracker.getLockedClusterName())) why = "AIMING";
+            else if (hiveTracker.getLockedClusterName() != null) why = "ignored (locked on other)";
             else why = "USED";
             if (sb.length() > 0) sb.append(", ");
             sb.append(String.format("%s %d%% %s", c.metadata.shortName, c.percentClusterFound, why));

@@ -88,6 +88,23 @@ public class Turret {
     private long lastNano;
     private boolean pwmEnabled = true;
 
+    // ---- Latency compensation for the camera error ----------------------------------------
+    //
+    // A camera bearing is ~60-150 ms old by the time we use it, and arrives only ~18 times a
+    // second. Driving on it as if it were "now" makes the turret keep correcting an error it has
+    // already removed, overshoot, and wobble side to side. So we remember how far the turret and
+    // the chassis have turned SINCE the frame was captured and subtract that:
+    //     error now = bearing in frame - turret turn since frame - chassis turn since frame
+    // These integrals deliberately exclude vision corrections, so they measure motion only.
+    private static final int HIST = 96;
+    private final long[] histNano = new long[HIST];
+    private final double[] histMotion = new double[HIST];
+    private final double[] histHeading = new double[HIST];
+    private int histCount, histHead;
+    private double motionRad;       // integral of the commanded turret rate
+    private double headingRad;      // integral of the chassis rotation rate
+    private double visionRefMotion, visionRefHeading;
+
     // Diagnostics.
     private int visionCorrections;
     private double lastVisionResidualRad;
@@ -227,6 +244,36 @@ public class Turret {
     public void setVisionError(double bearingErrorRad, long measurementNano) {
         visionErrorRad = bearingErrorRad;
         visionErrorNano = measurementNano;
+        // Where the turret and chassis were when this frame was captured.
+        int idx = historyIndexAt(measurementNano);
+        if (idx >= 0) {
+            visionRefMotion = histMotion[idx];
+            visionRefHeading = histHeading[idx];
+        } else {
+            visionRefMotion = motionRad;
+            visionRefHeading = headingRad;
+        }
+    }
+
+    /** Record the motion integrals now, for latency lookups. */
+    private void recordHistory(long now) {
+        histHead = (histHead + 1) % HIST;
+        histNano[histHead] = now;
+        histMotion[histHead] = motionRad;
+        histHeading[histHead] = headingRad;
+        if (histCount < HIST) histCount++;
+    }
+
+    /** Newest sample at or before {@code nano}; the oldest if it is older than all; -1 if none. */
+    private int historyIndexAt(long nano) {
+        if (histCount == 0) return -1;
+        int oldest = histHead;
+        for (int i = 0; i < histCount; i++) {
+            int k = (histHead - i + HIST) % HIST;
+            if (histNano[k] <= nano) return k;
+            oldest = k;
+        }
+        return oldest;
     }
 
     public boolean isVisionFresh() {
@@ -264,6 +311,9 @@ public class Turret {
         // INTEGRATE WHAT WAS ACTUALLY LATCHED during the interval that just elapsed -- before
         // computing the new command, not after. The servos held lastRateRadPerSec for all of dt.
         estAngleRad += lastRateRadPerSec * dt;
+        motionRad += lastRateRadPerSec * dt;
+        headingRad += headingVelRad * dt;
+        recordHistory(now);
 
         if (!pwmEnabled) {
             // PWM off stops the servos immediately; unlike a motor set to FLOAT nothing coasts,
@@ -349,7 +399,13 @@ public class Turret {
      * otherwise the dead-reckoned difference from the commanded angle.
      */
     private double activeErrorRad() {
-        if (isVisionFresh() && RobotConstants.Turret.PREFER_VISION_ERROR) return visionErrorRad;
+        if (isVisionFresh() && RobotConstants.Turret.PREFER_VISION_ERROR) {
+            // Latency-compensated: take off what the turret and chassis have turned since the
+            // frame. Both turning CCW shrink a target-to-the-left (positive) error.
+            return visionErrorRad
+                    - (motionRad - visionRefMotion)
+                    - (headingRad - visionRefHeading);
+        }
         return Ballistics.wrapRad(targetAngleRad - estAngleRad);
     }
 
@@ -469,6 +525,8 @@ public class Turret {
         // Same ordering as update(): integrate what was held, then latch the new rate. Keeping the
         // two paths identical matters because a calibration OpMode alternates between them.
         estAngleRad += lastRateRadPerSec * dt;
+        motionRad += lastRateRadPerSec * dt;
+        recordHistory(now);
 
         double p = Range.clip(power, -1, 1);
         cr1.setPower(p);

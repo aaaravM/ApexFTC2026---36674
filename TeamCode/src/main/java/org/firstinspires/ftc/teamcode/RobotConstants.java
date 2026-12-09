@@ -730,8 +730,16 @@ public final class RobotConstants {
          */
         public static final boolean PREFER_VISION_ERROR = true;
 
-        /** How long a vision sighting is trusted as the live error signal. */
-        public static final double VISION_FRESH_SEC = 0.15;
+        /**
+         * How long a vision sighting is trusted as the live error signal, from frame CAPTURE.
+         *
+         * <p>2026-12-08: was 0.15 s. At 1280x720 the camera gives ~18 fps and a frame is already
+         * 60-150 ms old when it arrives, so 0.15 kept expiring between frames: the turret flipped
+         * between the camera error and the dead-reckoned one every few loops -- two different
+         * answers, i.e. side-to-side twitching. The error is now latency-compensated (Turret
+         * subtracts the turn since the frame), so holding it longer is safe.
+         */
+        public static final double VISION_FRESH_SEC = 0.35;
 
         /** Weight given to each vision-derived absolute turret angle. */
         public static final double VISION_CORRECT_ALPHA = 0.03;

@@ -68,6 +68,11 @@ public class HiveTracker {
     private boolean sightingIsNew;
     private long sightingCount;
 
+    /** The cluster we are aiming at; others are ignored while it stays in view. */
+    private String lockedClusterName;
+    /** How long the locked cluster may be hidden before we accept a different one. */
+    private static final double CLUSTER_SWITCH_SEC = 1.0;
+
     // Most recent raw sighting, for telemetry.
     private double lastRange, lastBearingDeg, lastElevationDeg;
     private int lastPercentFound;
@@ -170,6 +175,7 @@ public class HiveTracker {
         detectionCount = detections.size();
 
         AprilTagClusterDetection best = null;
+        AprilTagClusterDetection sticky = null;
 
         for (AprilTagDetection detection : detections) {
             // BIOBUZZ CELLs report as clusters. A CELL returns ONE cluster detection when at least
@@ -206,9 +212,27 @@ public class HiveTracker {
             if (best == null || cluster.percentClusterFound > best.percentClusterFound) {
                 best = cluster;
             }
+            if (cluster.metadata.shortName.equals(lockedClusterName)) sticky = cluster;
+        }
+
+        // STAY ON ONE CLUSTER. Both of an alliance's clusters (e.g. RED SCORING and RED AUDIENCE)
+        // can be in frame together, at different places. Picking whichever showed more tags this
+        // frame made the aim point jump between them and the turret twitch side to side. Keep the
+        // one we are locked on while it is still seen; switch only once it has been gone a while.
+        if (sticky != null) {
+            best = sticky;
+        } else if (best != null && lockedClusterName != null
+                && (System.nanoTime() - lastSightingNano) / 1e9 < CLUSTER_SWITCH_SEC) {
+            return;   // locked cluster briefly hidden: keep the estimate, don't jump
         }
 
         if (best == null) return;
+
+        // A different cluster is a different point in space: start fresh, don't blend.
+        if (!best.metadata.shortName.equals(lockedClusterName)) {
+            lockedClusterName = best.metadata.shortName;
+            hasEstimate = false;
+        }
 
         // ACCEPT EACH CAMERA FRAME EXACTLY ONCE.
         //
@@ -356,7 +380,10 @@ public class HiveTracker {
      * Throw away the estimate. Do this when the HIVE tips, or at the start of TeleOp, so a stale
      * pre-tip position cannot drag the aim.
      */
-    public void resetEstimate() { hasEstimate = false; }
+    public void resetEstimate() { hasEstimate = false; lockedClusterName = null; }
+
+    /** The cluster currently aimed at, or null. */
+    public String getLockedClusterName() { return lockedClusterName; }
 
     // Telemetry accessors.
     public double getLastRange() { return lastRange; }
