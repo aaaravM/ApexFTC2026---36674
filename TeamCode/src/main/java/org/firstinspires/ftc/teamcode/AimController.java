@@ -58,6 +58,18 @@ public class AimController {
     private int searchDir = 1;
     private double searchCentreRad;
 
+    /** Shoot-on-the-move lead on/off. Off = aim straight at the target even while driving. */
+    private boolean leadEnabled = true;
+
+    /** Driver aim trim, radians, + = left (CCW). Added on top of everything else. */
+    private double aimTrimRad;
+
+    /** Manual turret power from a stick; 0 = automatic. Overrides aiming while non-zero. */
+    private double manualTurretPower;
+
+    /** RPM to hold while no target has been seen yet, so the wheel is already spinning. */
+    private double preSpinRpm;
+
     public AimController(PoseSource odometry, HiveTracker hiveTracker, Turret turret,
                          Shooter shooter, BallSorter ballSorter) {
         this.odometry = odometry;
@@ -102,6 +114,9 @@ public class AimController {
         // estimate survives the disable because nothing coasts -- unlike a motor set to FLOAT.
         if (!turret.isEnabled()) turret.enable();
 
+        // Keep the wheel spinning before the first sighting, so READY comes sooner.
+        if (preSpinRpm > 0 && shooter.getTargetRpm() <= 0) shooter.setTargetRpm(preSpinRpm);
+
         // Which ball are we about to fire? If the sensor sees nothing, keep the flywheel spun up
         // for whatever we last had loaded so the next ball does not wait for a spin-up.
         BallType loaded = ballSorter.getBallType();
@@ -125,7 +140,11 @@ public class AimController {
             // open-loop pre-aim at init, or the last good aim. The HIVE does not move far, so a
             // narrow arc finds it faster than crossing the whole travel, and the camera rides the
             // turret so sweeping IS searching.
-            if (searchEnabled) {
+            if (manualTurretPower != 0) {
+                // The operator is steering by hand: search from wherever they leave it.
+                searchCentreRad = turret.getAngleRad();
+                searching = false;
+            } else if (searchEnabled) {
                 double here = turret.getAngleRad();
                 double lo = searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD;
                 double hi = searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD;
@@ -135,7 +154,7 @@ public class AimController {
                 searching = true;
             }
 
-            turret.update(odometry.getHeadingVelRad());
+            driveTurret();
             return;
         }
         searching = false;
@@ -156,7 +175,8 @@ public class AimController {
                 muzzleFieldX, muzzleFieldY, RobotConstants.Shoot.MUZZLE_Z_IN,
                 hiveTracker.getTargetFieldX(), hiveTracker.getTargetFieldY(),
                 hiveTracker.getTargetFieldZ(),
-                odometry.getFieldVelX(), odometry.getFieldVelY(),
+                leadEnabled ? odometry.getFieldVelX() : 0,
+                leadEnabled ? odometry.getFieldVelY() : 0,
                 heading,
                 assumedBall);
 
@@ -186,7 +206,7 @@ public class AimController {
             // Hold the last good speed so we are ready the moment we are back in range.
             shooter.setTargetRpm(shooter.getTargetRpm());
         }
-        turret.setTargetFieldAngleRad(aimAzimuth, heading);
+        turret.setTargetFieldAngleRad(aimAzimuth + aimTrimRad, heading);
 
         // ---- Vision closes the turret loop, and also measures the turret -------------------
         //
@@ -207,7 +227,7 @@ public class AimController {
             // we must shoot at. It is zero on a stationary robot, which is how the autonomous
             // shoots, so verify its sign while driving rather than parked.
             double bearing = Math.toRadians(hiveTracker.getLastBearingDeg());
-            turret.setVisionError(bearing + aimLead, hiveTracker.getLastFrameNano());
+            turret.setVisionError(bearing + aimLead + aimTrimRad, hiveTracker.getLastFrameNano());
 
             // And run the relation backwards to measure the turret itself: the target's bearing
             // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed
@@ -248,8 +268,43 @@ public class AimController {
                     RobotConstants.Turret.VISION_CORRECT_ALPHA);
         }
 
-        turret.update(odometry.getHeadingVelRad());
+        driveTurret();
     }
+
+    /** Automatic turret control, unless the operator is steering it by hand. */
+    private void driveTurret() {
+        if (manualTurretPower == 0) {
+            turret.update(odometry.getHeadingVelRad());
+            return;
+        }
+        double p = manualTurretPower;
+        double a = turret.getAngleRad();
+        double margin = RobotConstants.Turret.LIMIT_MARGIN_RAD;
+        if (a >= RobotConstants.Turret.MAX_ANGLE_RAD - margin && p > 0) p = 0;
+        if (a <= RobotConstants.Turret.MIN_ANGLE_RAD + margin && p < 0) p = 0;
+        turret.setRawPower(p);
+    }
+
+    /**
+     * Steer the turret by hand: power -1..1, + = left (CCW). 0 hands it back to auto-aim, which
+     * picks up from wherever it was left. Soft limits still apply.
+     */
+    public void setManualTurretPower(double power) { manualTurretPower = power; }
+
+    public boolean isTurretManual() { return manualTurretPower != 0; }
+
+    /** Shoot-on-the-move lead on/off, to compare. On is the match setting. */
+    public void setLeadEnabled(boolean enabled) { leadEnabled = enabled; }
+
+    public boolean isLeadEnabled() { return leadEnabled; }
+
+    /** Operator aim trim, radians, + = left. */
+    public void setAimTrimRad(double trimRad) { aimTrimRad = trimRad; }
+
+    public double getAimTrimRad() { return aimTrimRad; }
+
+    /** Flywheel speed to hold before the HIVE has been seen. 0 = stay stopped until then. */
+    public void setPreSpinRpm(double rpm) { preSpinRpm = rpm; }
 
     /** All five gates. Feed a ball only when this is true. */
     public boolean isReadyToFire() {

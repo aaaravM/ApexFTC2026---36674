@@ -656,8 +656,11 @@ public final class RobotConstants {
          */
         public static final double RATE_AT_FULL_RAD_S = 6.28;
 
-        /** Clamp on commanded rate. No reason to exceed what the servos can actually do. */
-        public static final double MAX_RATE_RAD_S = 2.8;
+        /**
+         * Clamp on commanded rate. No reason to exceed what the servos can actually do -- so it
+         * follows the measured full-power rate; {@link #MAX_POWER} is the real speed limit.
+         */
+        public static final double MAX_RATE_RAD_S = RATE_AT_FULL_RAD_S;
 
         /**
          * Proportional gain, rad/s of turret rate per rad of error.
@@ -669,8 +672,11 @@ public final class RobotConstants {
          * <p>8.0 means a 10-degree error commands 80 deg/s and the output saturates past about 20
          * degrees of error. TUNE ME, and tune it with {@link #MAX_POWER} still at its bring-up
          * value.
+         *
+         * <p>Not final: T18 changes it live (GP2 Back = turret tune page). The live value is lost
+         * when the app restarts -- write the number you like here.
          */
-        public static final double KP_RATE = 8.0;
+        public static double KP_RATE = 8.0;
 
         /**
          * Smallest power that makes the turret actually move -- the static-friction floor.
@@ -707,8 +713,11 @@ public final class RobotConstants {
          * order for a vision turret is: soft limits, then the friction floor, then KP with no
          * derivative at reduced power, then confirm direction, and only then raise the ceiling.
          * Raise toward 0.85 once it tracks without oscillating.
+         *
+         * <p>Not final: T18 changes it live (GP2 Back = turret tune page). The live value is lost
+         * when the app restarts -- write the number you like here.
          */
-        public static final double MAX_POWER = 0.3;
+        public static double MAX_POWER = 0.3;
 
         // ---- Vision as the position sensor ---------------------------------------------------
 
