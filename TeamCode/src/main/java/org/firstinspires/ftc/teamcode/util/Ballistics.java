@@ -68,6 +68,9 @@ public final class Ballistics {
         /** What the physics alone says, RPM, for comparison on the screen. */
         public double physicsRpm;
 
+        /** Camera-to-tags straight-line distance the RPM table is looked up with, inches. */
+        public double tableDistanceIn;
+
         /** True if {@link #flywheelRpm} came from measured shots rather than physics. */
         public boolean fromTable;
 
@@ -185,9 +188,17 @@ public final class Ballistics {
         // RPM: the MEASURED table when there is one (ShotTable), else the physics. Either way at
         // the VIRTUAL distance, so driving toward the HIVE lowers it and driving away raises it.
         // The gunner's RPM trim is included, so "out of range" below accounts for it.
+        //
+        // The table is in CAMERA-TO-TAGS straight-line inches (what a tape measure from the lens
+        // to the tags gives, and what the HIVE line on the screen shows), so convert: the virtual
+        // floor distance plus the tags' height above the lens.
         final double rise = h;
+        final double dz = targetZ - RobotConstants.Camera.Z_IN;
+        s.tableDistanceIn = Math.hypot(d, dz);
         s.physicsRpm = muzzleSpeedToRpm(muzzleSpeed, ball);
-        s.flywheelRpm = ShotTable.rpmAt(d, s.physicsRpm, dd -> stationaryRpm(dd, rise, ball));
+        s.flywheelRpm = ShotTable.rpmAt(s.tableDistanceIn, s.physicsRpm,
+                k -> k <= Math.abs(dz) ? Double.NaN
+                        : stationaryRpm(Math.sqrt(k * k - dz * dz), rise, ball));
         s.fromTable = ShotTable.hasData();
 
         // ---- Sanity checks -------------------------------------------------------------------

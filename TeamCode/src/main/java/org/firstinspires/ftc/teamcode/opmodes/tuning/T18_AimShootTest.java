@@ -276,8 +276,8 @@ public class T18_AimShootTest extends OpMode {
             if (rightP) saveTablePoint();
             if (leftP) {
                 Ballistics.Solution s = aim.getSolution();
-                note = ShotTable.removeNearest(s.virtualDistanceIn)
-                        ? "Deleted the saved point nearest " + Math.round(s.virtualDistanceIn) + " in"
+                note = ShotTable.removeNearest(s.tableDistanceIn)
+                        ? "Deleted the saved point nearest " + Math.round(s.tableDistanceIn) + " in"
                         : "Table is already empty";
             }
         } else {
@@ -303,14 +303,14 @@ public class T18_AimShootTest extends OpMode {
      */
     private void saveTablePoint() {
         Ballistics.Solution s = aim.getSolution();
-        if (!hiveTracker.hasTarget() || s.virtualDistanceIn <= 0) {
+        if (!hiveTracker.hasTarget() || s.tableDistanceIn <= 0) {
             note = "Can't save: the HIVE is not seen";
         } else if (odometry.getSpeed() > 3) {
             note = "Can't save while moving -- stand still";
         } else if (s.flywheelRpm > RobotConstants.Shoot.MAX_FLYWHEEL_RPM) {
             note = "Can't save: over the max RPM -- move closer";
         } else {
-            double d = s.virtualDistanceIn, rpm = s.flywheelRpm;
+            double d = s.tableDistanceIn, rpm = s.flywheelRpm;
             ShotTable.add(d, rpm);
             ShotTable.setTrimRpm(0);
             gamepad2.rumble(300);
@@ -447,7 +447,7 @@ public class T18_AimShootTest extends OpMode {
         // ---- Shot ----
         if (s.valid) {
             telemetry.addData("SHOT  ", "%3.0f in -> %4.0f rpm (%s) | now %4.0f",
-                    s.virtualDistanceIn, s.flywheelRpm,
+                    s.tableDistanceIn, s.flywheelRpm,
                     s.fromTable ? "TABLE" : "physics guess", shooter.getCurrentRpm());
         } else {
             telemetry.addData("SHOT  ", "%s | wheel %4.0f rpm",
@@ -468,7 +468,7 @@ public class T18_AimShootTest extends OpMode {
         } else if (page == PAGE_TABLE) {
             telemetry.addLine("--- RPM TABLE (Back = next page) ---");
             telemetry.addData("Here", "%.0f in  ->  %.0f rpm  (trim %+.0f)",
-                    s.virtualDistanceIn, s.flywheelRpm, ShotTable.getTrimRpm());
+                    s.tableDistanceIn, s.flywheelRpm, ShotTable.getTrimRpm());
             telemetry.addData("TABLE", ShotTable.describe());
             telemetry.addLine("1 Stand still  2 RT shoot  3 short: UP  long: DOWN");
             telemetry.addLine("4 Goes in? RIGHT = SAVE    LEFT = delete nearest");

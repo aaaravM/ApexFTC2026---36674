@@ -429,11 +429,10 @@ public final class RobotConstants {
          * with T18's TABLE page (Back -> TABLE). Empty = the physics guesses the RPM.
          * Example: {{45, 2150}, {62, 2300}, {80, 2450}}. Any order.
          */
-        // 2026-12-08 STARTING POINT, worked out, not yet measured: the team's Shoot4Auto fires at
-        // 2350 RPM from (57.5, 14.5); the HIVE is at about (22.7, 88.2) -> 81 in. With one point
-        // the table follows the physics curve scaled through it: ~1700 @ 40 in, ~2050 @ 60 in,
-        // ~2350 @ 81 in, 2627 (max) @ ~100 in. Replace with measured points from the TABLE page.
-        public static final double[][] RPM_TABLE = {{81, 2350}};
+        // DISTANCE = CAMERA LENS TO TAGS, straight line (tape measure, or the HIVE line on the
+        // T18 screen). 2026-12-08 MEASURED by the team: 65.5 in needs 2450 rpm, "perfect".
+        // With one point, other distances follow the physics curve scaled through it.
+        public static final double[][] RPM_TABLE = {{65.5, 2450}};
 
         /**
          * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
