@@ -95,14 +95,15 @@ public class HiveTracker {
                 .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
                 .setLensIntrinsics(
                         RobotConstants.Camera.fxAt(RobotConstants.Camera.WIDTH),
-                        RobotConstants.Camera.fyAt(RobotConstants.Camera.HEIGHT),
+                        RobotConstants.Camera.fyAt(RobotConstants.Camera.WIDTH),
                         RobotConstants.Camera.cxAt(RobotConstants.Camera.WIDTH),
                         RobotConstants.Camera.cyAt(RobotConstants.Camera.HEIGHT))
                 .build();
 
-        // Decimation 2 keeps a useful frame rate while still seeing the cluster across the field.
-        // Lower it to 1 if you need more range; raise it to 3 if the loop time suffers.
-        aprilTag.setDecimation(2);
+        // Decimation 3 at 1280x720 (the only small-enough mode the camera offers) -- the same
+        // setting the team's working TurretAutoAim used. It searches a ~427x240 image, so it is
+        // about as fast as the old 640x400 at 2. Lower to 2 if far tags drop out.
+        aprilTag.setDecimation(3);
 
         visionPortal = new VisionPortal.Builder()
                 .setCamera(hardwareMap.get(WebcamName.class, RobotConstants.Names.WEBCAM))

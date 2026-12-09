@@ -806,9 +806,15 @@ public final class RobotConstants {
          *
          * <p>Half resolution also quarters the pixels the Control Hub has to threshold, and all
          * processing is on the Hub.
+         *
+         * <p><b>2026-12-08: the camera on the robot REFUSES 640x400 MJPEG</b> (T18 crashed with
+         * "Camera does not support requested resolution for format MJPEG"). Its MJPEG list starts
+         * 1280x800 @ 120, 1280x720 @ 120. 1280x720 is what the team's working TurretAutoAim used,
+         * so that is what we ask for. It is a vertical crop of the 1280x800 sensor, so the pixel
+         * scale is unchanged: see {@link #fyAt}.
          */
-        public static final int WIDTH  = 640;
-        public static final int HEIGHT = 400;
+        public static final int WIDTH  = 1280;
+        public static final int HEIGHT = 720;
 
         // ---- Lens intrinsics: Arducam B0332 / OV9281 ------------------------------------------
         //
@@ -861,7 +867,12 @@ public final class RobotConstants {
          * (159.75, 121.25).
          */
         public static double fxAt(int captureWidth)  { return FX * captureWidth  / (double) CAL_WIDTH; }
-        public static double fyAt(int captureHeight) { return FY * captureHeight / (double) CAL_HEIGHT; }
+        /**
+         * Scales with WIDTH, like fx. Square pixels: a 2x2 bin halves both, and a crop (1280x720
+         * out of a 1280x800 sensor) changes neither -- scaling fy by height would make it 10% wrong
+         * at 720 and put a 10% error into every tag range.
+         */
+        public static double fyAt(int captureWidth)  { return FY * captureWidth  / (double) CAL_WIDTH; }
         public static double cxAt(int captureWidth)  { return CX * captureWidth  / (double) CAL_WIDTH; }
         public static double cyAt(int captureHeight) { return CY * captureHeight / (double) CAL_HEIGHT; }
 
