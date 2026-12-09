@@ -445,7 +445,7 @@ public final class RobotConstants {
          * exit speed. Keeping the clamp well above the useful band is fine; it exists to catch a
          * runaway ballistics solution, not to define the operating point.
          */
-        // Flywheel RPM. 2700, not 3000, and the difference is the whole point of the constant.
+        // Flywheel RPM. A measured ceiling, not 3000, and the difference is the whole point.
         //
         // 3000 flywheel RPM is 3000/60*56 = 2800 ticks/s, which is EXACTLY 100% of the motor's
         // 6000 RPM free speed through the 2:1 reduction. No loaded motor reaches its free speed,
@@ -457,9 +457,10 @@ public final class RobotConstants {
         // waiting on that gate simply hangs, with telemetry reporting "SPINNING" and a valid
         // solution side by side. The clamp protected nothing; it licensed the hang.
         //
-        // 2700 is ~90% of free speed, a realistic loaded ceiling. MEASURE IT with T13 Stage 2 and
-        // put the measured number here: every "out of range" decision depends on it being honest.
-        public static final double MAX_FLYWHEEL_RPM = 2700.0;
+        // 2026-12-08: MEASURED with T13 Stage 2 ceiling test: 2919 rpm peak at 12.9 V, so
+        // 90% of that = 2627 (headroom for the speed loop to recover after each ball and for a
+        // sagging battery late in a match).
+        public static final double MAX_FLYWHEEL_RPM = 2627.0;
 
         /**
          * Ramp the commanded RPM rather than stepping it. A step draws close to the motor's 9.2 A
@@ -646,10 +647,14 @@ public final class RobotConstants {
 
         /**
          * Turret rate at full power, rad/s. <b>MEASURE THIS with T16</b> -- every gain below is
-         * expressed against it, and the 2.8 here is the nameplate estimate (about 160 deg/s), not
-         * a measurement.
+         * expressed against it, and the turret has no encoder: its angle is worked out from this
+         * rate, so a wrong value means a wrong angle.
+         *
+         * <p>2026-12-08: T16 Stage 2, a 0.25 s full-power burst turned the turret 90 deg =
+         * 360 deg/s = 6.28 rad/s (was the 2.8 nameplate guess). 90 is also T16's starting value:
+         * if the turret's aim drifts, re-measure the burst angle carefully.
          */
-        public static final double RATE_AT_FULL_RAD_S = 2.8;
+        public static final double RATE_AT_FULL_RAD_S = 6.28;
 
         /** Clamp on commanded rate. No reason to exceed what the servos can actually do. */
         public static final double MAX_RATE_RAD_S = 2.8;

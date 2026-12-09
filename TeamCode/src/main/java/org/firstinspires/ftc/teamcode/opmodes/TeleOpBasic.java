@@ -6,34 +6,51 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 
+import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.RobotConstants;
+import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Intake;
+import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 
 /**
- * Match TeleOp for the robot as it is today: drivetrain, intake (main roller), transfer, flywheel.
+ * Match TeleOp for the robot as it is today: drivetrain, intake, transfer, flywheel.
  * No turret / camera / ball sorter (those belong to TeleOpMain).
  *
- * Gamepad 1 drives (robot-centric). Gamepad 2 runs the mechanisms.
+ * <p>Gamepad 1 drives (robot-centric, left trigger = slow). Gamepad 2 runs the mechanisms with the
+ * SAME buttons as T17, and the drivers' chosen shooting style: ONE CLICK.
+ *
+ * <h2>Gamepad 2</h2>
+ * <ul>
+ *   <li>A / Cross: flywheel on/off. The controller buzzes when it is READY.</li>
+ *   <li>RT / R2 tap: ONE CLICK -- waits for READY, then fires every ball (up to
+ *       {@code Feed.VOLLEY_BALLS}) non-stop and stops by itself. Tap again to cancel.</li>
+ *   <li>Y / Triangle: intake in, on/off. X / Square (hold): intake out.</li>
+ *   <li>RB / LB (hold): transfer up / down by hand.</li>
+ *   <li>D-pad up / down: flywheel speed +/- 50 rpm.</li>
+ *   <li>B / Circle: stop flywheel, intake, transfer.</li>
+ * </ul>
+ * Uses the same Shooter (both flywheel motors, the team's FF+P) and Feeder (intake + transfer
+ * together) that were proven in T17.
  */
 @TeleOp(name = "TeleOp Basic", group = "Match")
 public class TeleOpBasic extends OpMode {
 
-  // ---- Tunables ----
-  private static final double TICKS_PER_REV = RobotConstants.Shoot.FLYWHEEL_TICKS_PER_REV;
-  private static final double INTAKE_POWER = 0.8;
-  private static final double TRANSFER_POWER = 1.0;
-  private static final double RPM_STEP = 25;
+  private static final double RPM_STEP = 50;
 
   // ---- Hardware ----
   private DcMotorEx frontLeft, frontRight, backLeft, backRight;
-  private DcMotorEx intakeMain, transfer, flywheel;
+  private Shooter shooter;
+  private Feeder feeder;
 
   // ---- State ----
+  private double targetRpm = Math.min(RobotConstants.Shoot.DEFAULT_RPM,
+      RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
   private boolean flywheelOn = false;
-  private double targetRpm = 2500;   // flywheel RPM (2:1 gearing); adjust with gamepad 2 bumpers
   private boolean wasReady = false;
-  private boolean prevR2, prevRB, prevLB;
-  private double transferSpeed = TRANSFER_POWER;   // adjustable with gamepad 2 D-pad left/right
-  private boolean prev2Left, prev2Right;
+  private boolean intakeOn = false;
+  private boolean rtHeld = false;   // with hysteresis, so a trigger flicker is not a second tap
+  private boolean aWas, bWas, yWas, upWas, downWas;
+  private String note = "";
 
   @Override
   public void init() {
@@ -43,26 +60,14 @@ public class TeleOpBasic extends OpMode {
     backLeft   = initDrive(RobotConstants.Names.BACK_LEFT,   RobotConstants.Drive.REVERSE_BACK_LEFT);
     backRight  = initDrive(RobotConstants.Names.BACK_RIGHT,  RobotConstants.Drive.REVERSE_BACK_RIGHT);
 
-    // ---- Intake (main roller only) ----
-    intakeMain = hardwareMap.get(DcMotorEx.class, RobotConstants.Names.INTAKE);
+    // ---- Shooter + feeder (same code as T17) ----
+    shooter = new Shooter(hardwareMap);
+    feeder = new Feeder(hardwareMap, shooter);
 
-    // ---- Transfer ----
-    transfer = hardwareMap.get(DcMotorEx.class, RobotConstants.Names.FEEDER);
-    transfer.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-    transfer.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE); // holds balls back
-
-    // ---- Flywheel (velocity control) ----
-    flywheel = hardwareMap.get(DcMotorEx.class, RobotConstants.Names.FLYWHEEL);
-    flywheel.setDirection(RobotConstants.Shoot.REVERSE_FLYWHEEL
-        ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
-    flywheel.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
-    flywheel.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-    flywheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-    flywheel.setVelocityPIDFCoefficients(
-        RobotConstants.Shoot.FLYWHEEL_P, RobotConstants.Shoot.FLYWHEEL_I,
-        RobotConstants.Shoot.FLYWHEEL_D, RobotConstants.Shoot.FLYWHEEL_F);
-
+    telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
+    telemetry.setMsTransmissionInterval(50);
     telemetry.addLine("Ready. GP1 drives, GP2 runs intake / transfer / shooter.");
+    if (!feeder.hasIntake()) telemetry.addLine("!! No 'intakemain' in the config: transfer only.");
     telemetry.update();
   }
 
@@ -100,64 +105,90 @@ public class TeleOpBasic extends OpMode {
     backRight.setPower(br / max * scale);
 
     // ================= GAMEPAD 2: MECHANISMS =================
+    shooter.update();   // once per loop: reads the speed, sets the power
 
-    // ---- Flywheel toggle (R2) and RPM adjust (R1 / L1) ----
-    boolean r2 = gamepad2.right_trigger > 0.5;
-    if (r2 && !prevR2) flywheelOn = !flywheelOn;
-    prevR2 = r2;
-
-    if (gamepad2.right_bumper && !prevRB)
-      targetRpm = Math.min(RobotConstants.Shoot.MAX_FLYWHEEL_RPM, targetRpm + RPM_STEP);
-    if (gamepad2.left_bumper && !prevLB)
-      targetRpm = Math.max(0, targetRpm - RPM_STEP);
-    prevRB = gamepad2.right_bumper;
-    prevLB = gamepad2.left_bumper;
-
-    double rpm = flywheel.getVelocity() / TICKS_PER_REV * 60.0;
-    boolean ready = false;
-    if (flywheelOn) {
-      flywheel.setVelocity(targetRpm / 60.0 * TICKS_PER_REV);
-      ready = Math.abs(rpm - targetRpm) <= RobotConstants.Shoot.RPM_TOLERANCE;
-    } else {
-      flywheel.setPower(0);
+    // ---- A: flywheel on/off ----
+    if (gamepad2.a && !aWas) {
+      flywheelOn = !flywheelOn;
+      if (!flywheelOn) { shooter.idle(); feeder.cancelQueued(); }
+      note = "";
     }
+    aWas = gamepad2.a;
 
-    // Rumble the operator's controller the moment the flywheel becomes ready
-    if (ready && !wasReady) gamepad2.rumble(200);
+    // ---- D-pad up/down: speed ----
+    if (gamepad2.dpad_up && !upWas)
+      targetRpm = Math.min(RobotConstants.Shoot.MAX_FLYWHEEL_RPM, targetRpm + RPM_STEP);
+    upWas = gamepad2.dpad_up;
+    if (gamepad2.dpad_down && !downWas) targetRpm = Math.max(1000, targetRpm - RPM_STEP);
+    downWas = gamepad2.dpad_down;
+
+    if (flywheelOn) shooter.setTargetRpm(targetRpm);
+    boolean ready = flywheelOn && shooter.isAtSpeed();
+    if (ready && !wasReady) gamepad2.rumble(250);   // buzz the operator when READY
     wasReady = ready;
 
-    // ---- Intake: Cross = in, Circle = out ----
-    double ip = 0;
-    String intakeState = "stopped";
-    if (gamepad2.a)      { ip =  INTAKE_POWER; intakeState = "IN"; }
-    else if (gamepad2.b) { ip = -INTAKE_POWER; intakeState = "OUT"; }
-    intakeMain.setPower(ip);
+    // ---- RT: ONE CLICK shoot ----
+    boolean rtPressed = false;
+    if (!rtHeld && gamepad2.right_trigger > 0.5) { rtHeld = true; rtPressed = true; }
+    else if (rtHeld && gamepad2.right_trigger < 0.2) rtHeld = false;
 
-    // ---- Transfer speed: D-pad right/left, 10% per press (10% to 100%) ----
-    if (gamepad2.dpad_right && !prev2Right) transferSpeed = Math.min(1.0, transferSpeed + 0.1);
-    if (gamepad2.dpad_left && !prev2Left)   transferSpeed = Math.max(0.1, transferSpeed - 0.1);
-    prev2Right = gamepad2.dpad_right;
-    prev2Left = gamepad2.dpad_left;
-
-    // ---- Transfer: Square = up, Triangle = back ----
-    double tp = 0;
-    String transferState = "holding";
-    if (gamepad2.y) {
-      tp = -transferSpeed;
-      transferState = "BACK";
-    } else if (gamepad2.x) {
-      tp = transferSpeed;
-      transferState = "UP";
+    if (rtPressed) {
+      if (!flywheelOn) {
+        note = "Flywheel is OFF. Press A first.";
+      } else if (feeder.isVolleyActive()) {
+        feeder.cancelQueued();
+        note = "Shooting cancelled.";
+      } else {
+        feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS);
+        note = "";
+      }
     }
-    transfer.setPower(tp);
+
+    // ---- B: stop everything ----
+    if (gamepad2.b && !bWas) {
+      flywheelOn = false;
+      intakeOn = false;
+      shooter.idle();
+      feeder.cancelQueued();
+      note = "Stopped everything.";
+    }
+    bWas = gamepad2.b;
+
+    // ---- Transfer by hand: hold RB up, hold LB down ----
+    if (gamepad2.right_bumper)     feeder.manualTransfer(RobotConstants.Feed.TRANSFER_POWER);
+    else if (gamepad2.left_bumper) feeder.manualTransfer(-RobotConstants.Feed.TRANSFER_POWER);
+    else                           feeder.manualTransfer(0);
+
+    // ---- Intake: Y toggles IN, hold X runs it OUT ----
+    if (gamepad2.y && !yWas) intakeOn = !intakeOn;
+    yWas = gamepad2.y;
+    if (gamepad2.x)     feeder.manualIntake(-Intake.MAIN_POWER);
+    else if (intakeOn)  feeder.manualIntake(Intake.MAIN_POWER);
+    else                feeder.manualIntake(0);
+
+    feeder.update();
 
     // ---- Telemetry ----
-    String shooterState = !flywheelOn ? "OFF" : (ready ? "READY" : "spinning up...");
-    telemetry.addData("SHOOTER", shooterState);
-    telemetry.addData("RPM (actual / target)", "%.0f / %.0f", rpm, targetRpm);
-    telemetry.addData("Transfer", "%s @ %.0f%% (GP2 D-pad L/R)", transferState, transferSpeed * 100);
-    telemetry.addData("Intake", intakeState);
+    double rpm = shooter.getCurrentRpm();
+    if (feeder.isRapidFiring()) {
+      telemetry.addLine(">>>>>>>>>>  SHOOTING  <<<<<<<<<<");
+    } else if (feeder.isVolleyActive()) {
+      telemetry.addLine("RT pressed: waiting for READY, then fires...");
+    } else if (!flywheelOn) {
+      telemetry.addLine("FLYWHEEL: OFF   -> GP2 A to start");
+    } else if (ready) {
+      telemetry.addLine("#####  FLYWHEEL: READY  -> GP2 RT to shoot  #####");
+    } else {
+      telemetry.addLine(String.format("FLYWHEEL: spinning up ... %.0f of %.0f rpm", rpm, targetRpm));
+    }
+    telemetry.addData("Speed", "%.0f / %.0f rpm  (GP2 d-pad up/down)", rpm, targetRpm);
+    String fault = shooter.getFaultText();
+    if (fault != null) telemetry.addLine("!! " + fault);
+    telemetry.addData("Last shooting", feeder.getLastBurstEnd());
+    telemetry.addData("Intake", gamepad2.x ? "OUT (X)" : feeder.isRapidFiring() ? "IN (shooting)"
+        : intakeOn ? "IN (Y toggles)" : "off   (Y toggles)");
     telemetry.addData("Drive", scale < 1.0 ? "SLOW" : "normal");
+    if (!note.isEmpty()) telemetry.addLine(">> " + note);
     telemetry.update();
   }
 
@@ -167,8 +198,9 @@ public class TeleOpBasic extends OpMode {
     frontRight.setPower(0);
     backLeft.setPower(0);
     backRight.setPower(0);
-    intakeMain.setPower(0);
-    transfer.setPower(0);
-    flywheel.setPower(0);
+    feeder.cancelQueued();
+    feeder.manualTransfer(0);
+    feeder.manualIntake(0);
+    shooter.stop();
   }
 }
