@@ -183,7 +183,7 @@ public class T21_ControllerLagTest extends OpMode {
         telemetry.addData("  updates/s", "%.0f %s", updatesPerSec, updatesPerSec < 15 ? "LOW" : "ok");
         telemetry.addData("  longest gap", "%.0f ms %s", longestGapMs,
                 longestGapMs > 150 ? "<< WIFI DELAY" : "ok");
-        telemetry.addLine("  A = echo buzz. Late buzz = Driver Station/WiFi, not code.");
+        telemetry.addLine("  CROSS = echo buzz. Late buzz = Driver Station/WiFi, not code.");
 
         telemetry.addLine("=== 3. CODE LOOP ===");
         telemetry.addData("  loop", "%.0f ms avg, %.0f ms worst %s", loopAvg, loopWorst,
@@ -192,9 +192,9 @@ public class T21_ControllerLagTest extends OpMode {
         telemetry.addData("  camera read", "%.1f ms", hiveMs);
         telemetry.addData("  drive motors", "%.1f ms", driveMs);
         telemetry.addData("  screen", "%.1f ms", teleMs);
-        telemetry.addData("  camera", "%s %.0f fps (B) | preview %s (X)", cameraOn ? "ON" : "OFF",
+        telemetry.addData("  camera", "%s %.0f fps (CIRCLE) | preview %s (SQUARE)", cameraOn ? "ON" : "OFF",
                 hive.getVisionPortal().getFps(), previewOn ? "ON" : "OFF");
-        telemetry.addData("  stick feel", "%.1f (Y: 1.0 linear / 1.5 / 2.0 squared)",
+        telemetry.addData("  stick feel", "%.1f (TRIANGLE: 1.0 linear / 1.5 / 2.0 squared)",
                 RobotConstants.Drive.STICK_CURVE);
         telemetry.update();
     }

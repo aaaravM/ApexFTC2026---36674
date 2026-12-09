@@ -123,7 +123,7 @@ public class T20_IntakeTransferTest extends OpMode {
                 transferApplied == 0 ? "" : intakeMode != 0 ? "(slow: intake is on)" : "(full rule)");
         telemetry.addData("FLYWHEEL", flywheelOn
                 ? String.format("ON %.0f / %.0f rpm", shooter.getCurrentRpm(), RobotConstants.Shoot.DEFAULT_RPM)
-                : "off (A)");
+                : "off (CROSS)");
 
         // Motor speed and current: a jam shows as high current with low speed.
         long now = System.nanoTime();
@@ -144,8 +144,8 @@ public class T20_IntakeTransferTest extends OpMode {
             telemetry.addLine(String.format("%s %-26s %3.0f%%", i == sel ? ">>" : "  ", NAMES[i], v[i] * 100));
         }
         telemetry.addLine();
-        telemetry.addLine("RT intake IN | LT intake OUT | RB transfer | LB back");
-        telemetry.addLine("A flywheel | B all off");
+        telemetry.addLine("R2 intake IN | L2 intake OUT | R1 transfer | L1 back");
+        telemetry.addLine("CROSS flywheel | CIRCLE all off");
         telemetry.addLine("Like it? Photo this screen -> numbers go into the code.");
         telemetry.update();
     }

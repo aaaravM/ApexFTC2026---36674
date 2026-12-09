@@ -135,7 +135,7 @@ public class ApexAimTeleOp extends OpMode {
 
         telemetry.addLine("APEX TELEOP (auto-aim)");
         telemetry.addLine();
-        telemetry.addLine(String.format(">>> ALLIANCE: %s <<<   (B = RED, X = BLUE)",
+        telemetry.addLine(String.format(">>> ALLIANCE: %s <<<   (CIRCLE = RED, SQUARE = BLUE)",
                 RobotConstants.alliance));
         telemetry.addLine("Turret pointing STRAIGHT FORWARD?  Robot still?");
         telemetry.addLine();
@@ -334,7 +334,7 @@ public class ApexAimTeleOp extends OpMode {
     private void fire() {
         if (click(gamepad2.right_trigger, rt2)) {
             if (!aimOn) {
-                note = "Auto-aim is OFF. Press A first.";
+                note = "Auto-aim is OFF. Press CROSS (X) first.";
             } else if (shotPending || feeder.isVolleyActive()) {
                 shotPending = false;
                 feeder.cancelQueued();
@@ -410,14 +410,14 @@ public class ApexAimTeleOp extends OpMode {
         Ballistics.Solution s = aim.getSolution();
 
         String status;
-        if (!aimOn)                      status = "AUTO-AIM OFF  -> GP2 A";
+        if (!aimOn)                      status = "AUTO-AIM OFF  -> GP2 CROSS (X)";
         else if (feeder.isRapidFiring()) status = feeder.getWaitReason().isEmpty()
                 ? String.format(">>>  SHOOTING  ball %d  <<<", feeder.getVolleyBalls() + 1)
                 : String.format(">>>  SHOOTING  ball %d waits for %s", feeder.getVolleyBalls() + 1,
                         feeder.getWaitReason());
         else if (aim.isFlipping())       status = "TURRET FLIPPING round to the other side...";
-        else if (aim.isReadyToFire())    status = shotPending ? "FIRING..." : "#####  READY -> RT  #####";
-        else if (shotPending)            status = "RT pressed, waiting: " + aim.getReadinessText();
+        else if (aim.isReadyToFire())    status = shotPending ? "FIRING..." : "#####  READY -> R2  #####";
+        else if (shotPending)            status = "R2 pressed, waiting: " + aim.getReadinessText();
         else if (aim.isTurretManual())   status = "TURRET BY HAND (let go of the stick)";
         else                             status = aim.getReadinessText();
         telemetry.addLine(status);
@@ -438,17 +438,17 @@ public class ApexAimTeleOp extends OpMode {
                     aimOn ? s.failReason : "-", shooter.getCurrentRpm());
         }
         double lead = s.valid ? Math.toDegrees(s.leadAngleRad) : 0;
-        telemetry.addData("MOVING  ", "%4.1f in/s lead %+4.1f deg [Y %s]",
+        telemetry.addData("MOVING  ", "%4.1f in/s lead %+4.1f deg [TRIANGLE %s]",
                 odometry.getSpeed(), lead, aim.isLeadEnabled() ? "ON" : "OFF");
-        telemetry.addData("TRIMS   ", "aim %+.1f | rpm %+.0f | %s burst (L-stick click)",
+        telemetry.addData("TRIMS   ", "aim %+.1f | rpm %+.0f | %s burst (L3 click)",
                 aimTrimDeg, ShotTable.getTrimRpm(),
                 RobotConstants.Feed.WAIT_FOR_RECOVERY ? "ACCURATE" : "FAST");
         if (tablePage) {
-            telemetry.addLine("--- RPM TABLE (Back = close) ---");
+            telemetry.addLine("--- RPM TABLE (SHARE = close) ---");
             telemetry.addData("Here ", "%.0f in -> %.0f rpm (trim %+.0f)",
                     s.tableDistanceIn, s.flywheelRpm, ShotTable.getTrimRpm());
             telemetry.addData("TABLE", ShotTable.describe());
-            telemetry.addLine("Stand still, RT, UP if short / DOWN if long,");
+            telemetry.addLine("Stand still, R2, UP if short / DOWN if long,");
             telemetry.addLine("goes in -> RIGHT = SAVE.  LEFT = delete nearest.");
         }
         telemetry.addData("TURRET  ", "%+6.1f deg  %s", turret.getAngleDeg(),

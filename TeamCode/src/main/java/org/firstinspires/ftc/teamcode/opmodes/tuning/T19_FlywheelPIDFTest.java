@@ -187,7 +187,7 @@ public class T19_FlywheelPIDFTest extends OpMode {
     private void screen() {
         double rpm = shooter.getCurrentRpm();
         telemetry.addLine(on ? String.format("FLYWHEEL ON  %s", shooter.isAtSpeed() ? "READY" : "...")
-                             : "FLYWHEEL OFF  (A = on)");
+                             : "FLYWHEEL OFF  (CROSS = on)");
         telemetry.addData("Target / now", "%4.0f / %4.0f rpm  (err %+4.0f)", target, rpm, rpm - target);
         telemetry.addData("Power", "%.3f = F %.3f + P %+.3f + I %+.3f",
                 shooter.getPower(), shooter.getFfPower(), shooter.getPPower(), shooter.getIPower());
@@ -201,14 +201,14 @@ public class T19_FlywheelPIDFTest extends OpMode {
         telemetry.addData("Settled +/-30", settleMs < 0 ? (reached ? "not yet" : "-")
                 : String.format("%.0f ms", settleMs));
         telemetry.addLine("--- AFTER EACH BALL (newest first) ---");
-        if (recCount == 0) telemetry.addLine("  shoot some balls (RT hold or RB)");
+        if (recCount == 0) telemetry.addLine("  shoot some balls (hold R2, or tap R1)");
         for (int k = 0; k < Math.min(recCount, recMs.length); k++) {
             int i = (recCount - 1 - k) % recMs.length;
             telemetry.addLine(String.format("  dropped %4.0f rpm, back in %4.0f ms", recDrop[i], recMs[i]));
         }
         telemetry.addData("Last volley", feeder.getLastBurstEnd());
         telemetry.addLine();
-        telemetry.addLine("--- SETTINGS (D-pad L/R pick, Y up, X down) ---");
+        telemetry.addLine("--- SETTINGS (D-pad L/R pick, TRIANGLE up, SQUARE down) ---");
         String[] vals = {
                 String.format("%.6f", RobotConstants.Shoot.KV),
                 String.format("%.5f", RobotConstants.Shoot.KP),
