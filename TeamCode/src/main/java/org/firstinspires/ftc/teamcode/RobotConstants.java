@@ -612,8 +612,12 @@ public final class RobotConstants {
          * degrees of travel and the REV-31-1155 pot spans only 270, so it cannot cover this range
          * geared 1:1. Fitting one means cutting travel to about +/-130 degrees.
          */
-        public static final double MIN_ANGLE_RAD = Math.toRadians(-170);
-        public static final double MAX_ANGLE_RAD = Math.toRadians(170);
+        // 2026-12-08: the team changed the turret's travel and measured the hard stops by hand from
+        // straight forward: 185 deg LEFT, 260 deg RIGHT (445 deg total, more than a full turn).
+        // The code stops LIMIT_MARGIN_RAD (10 deg) short of each. Because the travel exceeds 360,
+        // most directions are reachable two ways; Turret picks the one inside the limits.
+        public static final double MIN_ANGLE_RAD = Math.toRadians(-260);   // furthest RIGHT
+        public static final double MAX_ANGLE_RAD = Math.toRadians(185);    // furthest LEFT
 
         /** Stop driving this far before a limit, to absorb dead-reckoning drift. */
         public static final double LIMIT_MARGIN_RAD = Math.toRadians(10);

@@ -224,7 +224,25 @@ public class Turret {
      * drives and spins around it.
      */
     public void setTargetFieldAngleRad(double fieldAngleRad, double robotHeadingRad) {
-        setTargetAngleRad(Ballistics.wrapRad(fieldAngleRad - robotHeadingRad));
+        targetAngleRad = reachable(Ballistics.wrapRad(fieldAngleRad - robotHeadingRad));
+    }
+
+    /**
+     * The travel is more than a full turn (185 left + 260 right), so one direction can often be
+     * reached two ways, 360 deg apart. Pick the way that is INSIDE the soft limits and nearest to
+     * where the turret is now; if neither fits, clamp. Without this the turret could park against
+     * a stop forever, pushing the short way, when the long way round was open.
+     */
+    private double reachable(double angleRad) {
+        double lo = RobotConstants.Turret.MIN_ANGLE_RAD + RobotConstants.Turret.LIMIT_MARGIN_RAD;
+        double hi = RobotConstants.Turret.MAX_ANGLE_RAD - RobotConstants.Turret.LIMIT_MARGIN_RAD;
+        double best = Double.NaN;
+        for (int k = -2; k <= 2; k++) {
+            double a = angleRad + k * 2 * Math.PI;
+            if (a < lo || a > hi) continue;
+            if (Double.isNaN(best) || Math.abs(a - estAngleRad) < Math.abs(best - estAngleRad)) best = a;
+        }
+        return Double.isNaN(best) ? Range.clip(angleRad, lo, hi) : best;
     }
 
     /**
@@ -434,11 +452,19 @@ public class Turret {
         if (isVisionFresh() && RobotConstants.Turret.PREFER_VISION_ERROR) {
             // Latency-compensated: take off what the turret and chassis have turned since the
             // frame. Both turning CCW shrink a target-to-the-left (positive) error.
-            return visionErrorRad
+            double err = visionErrorRad
                     - (motionRad - visionRefMotion)
                     - (headingRad - visionRefHeading);
+            // Past a stop the short way? Go the long way round if that one is open.
+            double lo = RobotConstants.Turret.MIN_ANGLE_RAD + RobotConstants.Turret.LIMIT_MARGIN_RAD;
+            double hi = RobotConstants.Turret.MAX_ANGLE_RAD - RobotConstants.Turret.LIMIT_MARGIN_RAD;
+            double goal = estAngleRad + err;
+            if (goal > hi && goal - 2 * Math.PI >= lo) err -= 2 * Math.PI;
+            else if (goal < lo && goal + 2 * Math.PI <= hi) err += 2 * Math.PI;
+            return err;
         }
-        return Ballistics.wrapRad(targetAngleRad - estAngleRad);
+        // Not wrapped: the target is already chosen on the reachable side (see reachable()).
+        return targetAngleRad - estAngleRad;
     }
 
     // ==============================================================================================

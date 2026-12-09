@@ -16,15 +16,14 @@ import org.firstinspires.ftc.teamcode.subsystems.Shooter;
  * Match TeleOp for the robot as it is today: drivetrain, intake, transfer, flywheel.
  * No turret / camera / ball sorter (those belong to TeleOpMain).
  *
- * <p>Gamepad 1 drives (robot-centric, left trigger = slow). Gamepad 2 runs the mechanisms with the
- * SAME buttons as T17, and the drivers' chosen shooting style: ONE CLICK.
+ * <p>Same driver/gunner split as T18. Gamepad 1 drives (robot-centric, LT = slow) and runs the
+ * intake (hold RT = in, hold RB = out). Gamepad 2 does the shooting, ONE CLICK style.
  *
  * <h2>Gamepad 2</h2>
  * <ul>
  *   <li>A / Cross: flywheel on/off. The controller buzzes when it is READY.</li>
  *   <li>RT / R2 tap: ONE CLICK -- waits for READY, then fires every ball (up to
  *       {@code Feed.VOLLEY_BALLS}) non-stop and stops by itself. Tap again to cancel.</li>
- *   <li>Y / Triangle: intake in, on/off. X / Square (hold): intake out.</li>
  *   <li>RB / LB (hold): transfer up / down by hand.</li>
  *   <li>D-pad up / down: flywheel speed +/- 50 rpm.</li>
  *   <li>B / Circle: stop flywheel, intake, transfer.</li>
@@ -47,9 +46,8 @@ public class TeleOpBasic extends OpMode {
       RobotConstants.Shoot.MAX_FLYWHEEL_RPM);
   private boolean flywheelOn = false;
   private boolean wasReady = false;
-  private boolean intakeOn = false;
   private boolean rtHeld = false;   // with hysteresis, so a trigger flicker is not a second tap
-  private boolean aWas, bWas, yWas, upWas, downWas;
+  private boolean aWas, bWas, upWas, downWas;
   private String note = "";
 
   @Override
@@ -147,7 +145,6 @@ public class TeleOpBasic extends OpMode {
     // ---- B: stop everything ----
     if (gamepad2.b && !bWas) {
       flywheelOn = false;
-      intakeOn = false;
       shooter.idle();
       feeder.cancelQueued();
       note = "Stopped everything.";
@@ -159,12 +156,10 @@ public class TeleOpBasic extends OpMode {
     else if (gamepad2.left_bumper) feeder.manualTransfer(-RobotConstants.Feed.TRANSFER_POWER);
     else                           feeder.manualTransfer(0);
 
-    // ---- Intake: Y toggles IN, hold X runs it OUT ----
-    if (gamepad2.y && !yWas) intakeOn = !intakeOn;
-    yWas = gamepad2.y;
-    if (gamepad2.x)     feeder.manualIntake(-Intake.MAIN_POWER);
-    else if (intakeOn)  feeder.manualIntake(Intake.MAIN_POWER);
-    else                feeder.manualIntake(0);
+    // ---- Intake is the DRIVER's (gamepad 1): hold RT = in, hold RB = out ----
+    if (gamepad1.right_bumper)            feeder.manualIntake(-Intake.MAIN_POWER);
+    else if (gamepad1.right_trigger > 0.3) feeder.manualIntake(Intake.MAIN_POWER);
+    else                                  feeder.manualIntake(0);
 
     feeder.update();
 
@@ -185,8 +180,9 @@ public class TeleOpBasic extends OpMode {
     String fault = shooter.getFaultText();
     if (fault != null) telemetry.addLine("!! " + fault);
     telemetry.addData("Last shooting", feeder.getLastBurstEnd());
-    telemetry.addData("Intake", gamepad2.x ? "OUT (X)" : feeder.isRapidFiring() ? "IN (shooting)"
-        : intakeOn ? "IN (Y toggles)" : "off   (Y toggles)");
+    telemetry.addData("Intake", gamepad1.right_bumper ? "OUT (GP1 RB)"
+        : gamepad1.right_trigger > 0.3 ? "IN (GP1 RT)"
+        : feeder.isRapidFiring() ? "IN (shooting)" : "off   (GP1 RT = in)");
     telemetry.addData("Drive", scale < 1.0 ? "SLOW" : "normal");
     if (!note.isEmpty()) telemetry.addLine(">> " + note);
     telemetry.update();

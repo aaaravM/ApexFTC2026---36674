@@ -156,8 +156,13 @@ public class AimController {
                     searching = false;
                 } else {
                     double here = turret.getAngleRad();
-                    double lo = searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD;
-                    double hi = searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD;
+                    // Sweep edges, kept inside the soft limits so it turns around instead of
+                    // pushing against a stop.
+                    double edge = RobotConstants.Turret.LIMIT_MARGIN_RAD + Math.toRadians(3);
+                    double lo = Math.max(searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD,
+                            RobotConstants.Turret.MIN_ANGLE_RAD + edge);
+                    double hi = Math.min(searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD,
+                            RobotConstants.Turret.MAX_ANGLE_RAD - edge);
                     if (here >= hi) searchDir = -1;
                     if (here <= lo) searchDir = +1;
                     turret.commandScanRate(searchDir * RobotConstants.Turret.SCAN_RATE_RAD_S);
