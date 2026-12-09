@@ -62,8 +62,14 @@ public final class Ballistics {
         /** Required speed of the ball as it leaves the muzzle, inches/sec. */
         public double muzzleSpeedIn;
 
-        /** Flywheel speed that produces that muzzle speed for this ball type, RPM. */
+        /** Flywheel speed to command, RPM: from the measured ShotTable if it has points. */
         public double flywheelRpm;
+
+        /** What the physics alone says, RPM, for comparison on the screen. */
+        public double physicsRpm;
+
+        /** True if {@link #flywheelRpm} came from measured shots rather than physics. */
+        public boolean fromTable;
 
         /** Predicted time of flight, seconds. */
         public double flightTimeSec;
@@ -176,7 +182,13 @@ public final class Ballistics {
         s.fieldAzimuthRad = azimuth;
         s.turretAngleRad = wrapRad(azimuth - robotHeading);
         s.leadAngleRad = wrapRad(azimuth - actualAzimuth);
-        s.flywheelRpm = muzzleSpeedToRpm(muzzleSpeed, ball);
+        // RPM: the MEASURED table when there is one (ShotTable), else the physics. Either way at
+        // the VIRTUAL distance, so driving toward the HIVE lowers it and driving away raises it.
+        // The gunner's RPM trim is included, so "out of range" below accounts for it.
+        final double rise = h;
+        s.physicsRpm = muzzleSpeedToRpm(muzzleSpeed, ball);
+        s.flywheelRpm = ShotTable.rpmAt(d, s.physicsRpm, dd -> stationaryRpm(dd, rise, ball));
+        s.fromTable = ShotTable.hasData();
 
         // ---- Sanity checks -------------------------------------------------------------------
         if (s.flywheelRpm > RobotConstants.Shoot.MAX_FLYWHEEL_RPM) {
@@ -193,6 +205,20 @@ public final class Ballistics {
 
         s.valid = true;
         return s;
+    }
+
+    /**
+     * Physics RPM for a STANDING shot of horizontal distance {@code d} to a target {@code rise}
+     * inches above the muzzle. NaN if the hood angle cannot reach it. Used by ShotTable to extend
+     * past its last measured point.
+     */
+    public static double stationaryRpm(double d, double rise, BallType ball) {
+        double theta = Math.toRadians(RobotConstants.Shoot.LAUNCH_PITCH_DEG);
+        double bracket = d * Math.tan(theta) - rise;
+        if (d < 1e-6 || bracket <= 0) return Double.NaN;
+        double t = Math.sqrt(2.0 * bracket / G_IN_S2);
+        double speed = (d / t) / Math.cos(theta) * (1.0 + ball.dragPerInch * d);
+        return muzzleSpeedToRpm(speed, ball);
     }
 
     /**

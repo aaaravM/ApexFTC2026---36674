@@ -83,6 +83,20 @@ public class Feeder {
     private long volleyLastShotNano = -1;
     private boolean rapidIsVolley;
 
+    // ---- One ball at a time, at full speed (volley gate) ----
+    /** Optional "aim is good" check from AimController; null = do not check the aim. */
+    private java.util.function.BooleanSupplier aimGate;
+    private boolean volleyCheckAim = true;
+    private boolean feedPaused;
+    private long pausedSinceNano;
+    private long lastGateNano;
+    /** True while the belt + intake are actually running in RAPID (a volley can pause them). */
+    private boolean feedOn;
+    private double openFeedMs;
+    private int volleyStartCount;
+    private int waitsForWheel, waitsForAim;
+    private String waitReason = "";
+
     // Start as the committed constants. Only T17 changes them, so it can fire through this real
     // state machine with positions that have not been written into RobotConstants yet.
     private double homePos = RobotConstants.Feed.KICKER_HOME;
@@ -239,12 +253,66 @@ public class Feeder {
      * so the last one clears), or {@link RobotConstants.Feed#VOLLEY_MAX_MS} has passed. This is the
      * team's Shoot4Auto sequence. Belt mode only; needs the Shooter passed to the constructor.
      */
-    public void startVolley(int balls) {
+    public void startVolley(int balls) { startVolley(balls, true); }
+
+    /**
+     * @param checkAim false = ignore the aim gate (a forced shot); the wheel-speed gate still
+     *                 applies so every ball leaves at the right speed.
+     */
+    public void startVolley(int balls, boolean checkAim) {
         if (kicker != null || balls <= 0) return;
         volleyActive = true;
         volleyFeeding = false;
         volleyTarget = shotsFired + balls;
+        volleyStartCount = shotsFired;
         volleyLastShotNano = -1;
+        volleyCheckAim = checkAim;
+        feedPaused = false;
+        openFeedMs = 0;
+        waitsForWheel = 0;
+        waitsForAim = 0;
+        waitReason = "";
+    }
+
+    /**
+     * Between balls in a volley, also wait for this to be true (e.g. "turret on target"). Without
+     * it only the flywheel speed is checked.
+     */
+    public void setAimGate(java.util.function.BooleanSupplier gate) { aimGate = gate; }
+
+    /** What the volley is waiting for right now ("wheel +95 rpm", "aim"), or "" if feeding. */
+    public String getWaitReason() { return volleyActive && feedPaused ? waitReason : ""; }
+
+    /** Balls fired so far in the current (or last) volley. */
+    public int getVolleyBalls() { return shotsFired - volleyStartCount; }
+
+    /**
+     * The volley gate: feed only while the wheel is at speed (and the aim is good). Returns true
+     * when the belt may run this loop. Pauses hold the next ball with the belt's BRAKE.
+     */
+    private boolean volleyGateOpen(long now) {
+        boolean aimOk = !volleyCheckAim || aimGate == null || aimGate.getAsBoolean();
+        double off = 0;
+        boolean wheelGated = RobotConstants.Feed.WAIT_FOR_RECOVERY
+                && shooter != null && shooter.getTargetRpm() > 0;
+        if (wheelGated) off = shooter.getTargetRpm() - shooter.getCurrentRpm();
+
+        if (feedPaused) {
+            boolean wheelOk = !wheelGated || Math.abs(off) < RobotConstants.Feed.RESUME_RPM
+                    || (now - pausedSinceNano) / 1e6 >= RobotConstants.Feed.RECOVER_MAX_MS;
+            if (wheelOk && aimOk) feedPaused = false;
+            else waitReason = !aimOk ? "aim" : String.format("wheel %+.0f rpm", off);
+        } else {
+            boolean wheelBad = wheelGated && Math.abs(off) > RobotConstants.Feed.PAUSE_RPM;
+            if (wheelBad || !aimOk) {
+                feedPaused = true;
+                pausedSinceNano = now;
+                openFeedMs = 0;   // something hit the wheel (or the aim moved): not empty
+                if (wheelBad) waitsForWheel++; else waitsForAim++;
+                waitReason = wheelBad ? String.format("wheel %+.0f rpm", off) : "aim";
+            }
+        }
+        return !feedPaused;
     }
 
     public boolean isVolleyActive() { return volleyActive; }
@@ -281,6 +349,7 @@ public class Feeder {
             } else {
                 setFeed(0, 0);
             }
+            feedOn = false;
             state = State.RETURNING;
             stateEnteredNano = System.nanoTime();
         }
@@ -313,27 +382,55 @@ public class Feeder {
             if (state != State.RAPID) {
                 queued = 0;
                 setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
+                feedOn = true;
                 dipArmed = true;
                 state = State.RAPID;
                 stateEnteredNano = now;
+                lastGateNano = now;
+                openFeedMs = 0;
             }
+            int before = shotsFired;
             countDip();
-            if (volleyActive) {
+            if (shotsFired != before) openFeedMs = 0;   // a ball went through: not empty
+            if (volleyActive && !rapidRequested) {
                 if (shotsFired >= volleyTarget && volleyLastShotNano < 0) volleyLastShotNano = now;
+
+                // One ball at a time: run the belt only while the wheel is at speed and the aim
+                // is good. After the last counted ball it just runs, so that ball clears.
+                boolean open = volleyLastShotNano >= 0 || volleyGateOpen(now);
+                double dtMs = (now - lastGateNano) / 1e6;
+                lastGateNano = now;
+                if (open) openFeedMs += dtMs;
+                if (open != feedOn) {
+                    if (open) setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
+                    else      setFeed(0, 0);   // BRAKE holds the next ball
+                    feedOn = open;
+                }
+
+                double secs = (now - volleyFeedStartNano) / 1e9;
+                String waits = waitsForWheel + waitsForAim == 0 ? ""
+                        : String.format(", waited: wheel %dx aim %dx", waitsForWheel, waitsForAim);
                 if (volleyLastShotNano >= 0
                         && (now - volleyLastShotNano) / 1e6 >= RobotConstants.Feed.AFTER_LAST_MS) {
-                    endVolley(String.format("volley: all balls in %.1f s",
-                            (now - volleyFeedStartNano) / 1e9));
-                } else if ((now - volleyFeedStartNano) / 1e6 >= RobotConstants.Feed.VOLLEY_MAX_MS) {
-                    endVolley(String.format("volley: time limit %.1f s",
-                            RobotConstants.Feed.VOLLEY_MAX_MS / 1000));
+                    endVolley(String.format("volley: all %d balls in %.1f s%s",
+                            getVolleyBalls(), secs, waits));
+                } else if (openFeedMs >= RobotConstants.Feed.NO_BALL_MS) {
+                    endVolley(String.format("volley: %d balls in %.1f s, then empty%s",
+                            getVolleyBalls(), secs, waits));
+                } else if (secs * 1000 >= RobotConstants.Feed.VOLLEY_MAX_MS) {
+                    endVolley(String.format("volley: time limit %.1f s (%d counted%s)",
+                            RobotConstants.Feed.VOLLEY_MAX_MS / 1000, getVolleyBalls(), waits));
                 }
+            } else if (!feedOn) {
+                setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
+                feedOn = true;
             }
             if (rapidRequested || volleyActive) return;
         }
         if (state == State.RAPID) {
             // Feeding just ended. Stop immediately; BRAKE holds whatever is left.
             setFeed(0, 0);
+            feedOn = false;
             // A volley wrote its own reason in endVolley(); a hold did not.
             if (!rapidIsVolley) {
                 lastBurstEnd = String.format("held RT for %.1f s", (now - stateEnteredNano) / 1e9);

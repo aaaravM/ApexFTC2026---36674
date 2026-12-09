@@ -17,6 +17,7 @@ import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
 import org.firstinspires.ftc.teamcode.util.Ballistics;
+import org.firstinspires.ftc.teamcode.util.ShotTable;
 import org.firstinspires.ftc.teamcode.vision.BiobuzzTags;
 import org.firstinspires.ftc.teamcode.vision.HiveTracker;
 import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
@@ -45,7 +46,8 @@ public class T18_AimShootTest extends OpMode {
 
     private static final double MANUAL_TURRET_POWER = 0.35;
     private static final double AIM_TRIM_STEP_DEG = 0.5;
-    private static final double EFF_STEP = 0.01;
+    private static final double RPM_TRIM_STEP = 25;
+    private static final int PAGE_NORMAL = 0, PAGE_TABLE = 1, PAGE_TURRET = 2;
     private static final double AIM_BAR_RANGE_DEG = 10;   // the bar spans +/- this
     private static final int AIM_BAR_HALF = 10;           // characters each side of centre
 
@@ -67,7 +69,7 @@ public class T18_AimShootTest extends OpMode {
     // ---- Gunner state ----
     private boolean aimOn = true;
     private boolean shotPending = false;  // RT tapped, waiting for READY
-    private boolean tunePage = false;
+    private int page = PAGE_NORMAL;
     private double aimTrimDeg = 0;
     private boolean rtHeld = false;
     private boolean wasReady = false, wasVolley = false;
@@ -101,6 +103,7 @@ public class T18_AimShootTest extends OpMode {
         hiveTracker = new HiveTracker(hardwareMap);
         aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
         feeder = new Feeder(hardwareMap, shooter);
+        feeder.setAimGate(aim::isAimedForShot);       // each ball waits for the turret too
 
         turret.zeroHere();                             // turret MUST be pointing straight forward
         aim.setAssumedBall(BallType.POLLEN);           // no colour sensor: we fire POLLEN
@@ -247,25 +250,36 @@ public class T18_AimShootTest extends OpMode {
             note = aim.isLeadEnabled() ? "Lead ON (match setting)" : "Lead OFF (aims straight at it)";
         }
 
-        // ---- Back: switch normal / turret-tune page ----
+        // ---- Back: next page  NORMAL -> RPM TABLE -> TURRET TUNE ----
         if (gamepad2.back && !prev2.back) {
-            tunePage = !tunePage;
-            note = tunePage ? "TURRET TUNE page: d-pad changes turret speed / stiffness"
-                            : "Normal page";
+            page = (page + 1) % 3;
+            note = page == PAGE_TABLE ? "RPM TABLE page: teach it what RPM scores at each distance"
+                 : page == PAGE_TURRET ? "TURRET TUNE page: d-pad changes turret speed / stiffness"
+                 : "Normal page";
         }
 
-        // ---- D-pad: trims (normal page) or turret tuning (tune page) ----
+        // ---- D-pad: trims (normal), table (table page) or turret tuning (tune page) ----
         boolean up = gamepad2.dpad_up && !prev2.dpad_up;
         boolean down = gamepad2.dpad_down && !prev2.dpad_down;
         boolean leftP = gamepad2.dpad_left && !prev2.dpad_left;
         boolean rightP = gamepad2.dpad_right && !prev2.dpad_right;
-        if (!tunePage) {
-            // Farther = more speed = LOWER efficiency (efficiency is ball speed / wheel speed).
-            if (up)   BallType.POLLEN.adjustEfficiency(-EFF_STEP);
-            if (down) BallType.POLLEN.adjustEfficiency(+EFF_STEP);
+        if (page != PAGE_TURRET) {
+            // Up = more RPM = farther. Applies to every distance until saved into the table.
+            if (up)   ShotTable.setTrimRpm(ShotTable.getTrimRpm() + RPM_TRIM_STEP);
+            if (down) ShotTable.setTrimRpm(ShotTable.getTrimRpm() - RPM_TRIM_STEP);
+        }
+        if (page == PAGE_NORMAL) {
             if (leftP)  aimTrimDeg += AIM_TRIM_STEP_DEG;
             if (rightP) aimTrimDeg -= AIM_TRIM_STEP_DEG;
             aim.setAimTrimRad(Math.toRadians(aimTrimDeg));
+        } else if (page == PAGE_TABLE) {
+            if (rightP) saveTablePoint();
+            if (leftP) {
+                Ballistics.Solution s = aim.getSolution();
+                note = ShotTable.removeNearest(s.virtualDistanceIn)
+                        ? "Deleted the saved point nearest " + Math.round(s.virtualDistanceIn) + " in"
+                        : "Table is already empty";
+            }
         } else {
             if (up)   RobotConstants.Turret.MAX_POWER = Math.min(1.0, RobotConstants.Turret.MAX_POWER + 0.05);
             if (down) RobotConstants.Turret.MAX_POWER = Math.max(0.15, RobotConstants.Turret.MAX_POWER - 0.05);
@@ -281,6 +295,27 @@ public class T18_AimShootTest extends OpMode {
         if (gamepad2.right_bumper)     feeder.manualTransfer(RobotConstants.Feed.TRANSFER_POWER);
         else if (gamepad2.left_bumper) feeder.manualTransfer(-RobotConstants.Feed.TRANSFER_POWER);
         else                           feeder.manualTransfer(0);
+    }
+
+    /**
+     * "The RPM right now scores from right here": save (distance, RPM) into the table and zero
+     * the trim, since the table now gives that RPM at this distance by itself.
+     */
+    private void saveTablePoint() {
+        Ballistics.Solution s = aim.getSolution();
+        if (!hiveTracker.hasTarget() || s.virtualDistanceIn <= 0) {
+            note = "Can't save: the HIVE is not seen";
+        } else if (odometry.getSpeed() > 3) {
+            note = "Can't save while moving -- stand still";
+        } else if (s.flywheelRpm > RobotConstants.Shoot.MAX_FLYWHEEL_RPM) {
+            note = "Can't save: over the max RPM -- move closer";
+        } else {
+            double d = s.virtualDistanceIn, rpm = s.flywheelRpm;
+            ShotTable.add(d, rpm);
+            ShotTable.setTrimRpm(0);
+            gamepad2.rumble(300);
+            note = String.format("SAVED %.0f in = %.0f rpm  (%d points)", d, rpm, ShotTable.size());
+        }
     }
 
     /**
@@ -317,7 +352,8 @@ public class T18_AimShootTest extends OpMode {
                 feeder.cancelQueued();
                 note = "Shot cancelled.";
             } else if (gamepad2.left_trigger > 0.5) {
-                feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS);   // waits only for flywheel
+                // Skips the aim checks; each ball still waits for the flywheel speed.
+                feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS, false);
                 note = "FORCED shot (aim checks skipped)";
             } else {
                 shotPending = true;
@@ -373,7 +409,10 @@ public class T18_AimShootTest extends OpMode {
         // ---- Big status line ----
         String status;
         if (!aimOn)                          status = "AUTO-AIM OFF  -> GP2 A";
-        else if (feeder.isRapidFiring())     status = ">>>>>>>>  SHOOTING  <<<<<<<<";
+        else if (feeder.isRapidFiring())     status = feeder.getWaitReason().isEmpty()
+                ? String.format(">>>>>  SHOOTING  ball %d  <<<<<", feeder.getVolleyBalls() + 1)
+                : String.format(">>>  SHOOTING  ball %d waits for %s", feeder.getVolleyBalls() + 1,
+                        feeder.getWaitReason());
         else if (aim.isReadyToFire())        status = shotPending ? "FIRING..." : "#####  READY -> RT  #####";
         else if (shotPending)                status = "RT pressed, waiting: " + aim.getReadinessText();
         else if (aim.isTurretManual())       status = "TURRET BY HAND (let go of the stick)";
@@ -407,8 +446,9 @@ public class T18_AimShootTest extends OpMode {
 
         // ---- Shot ----
         if (s.valid) {
-            telemetry.addData("SHOT  ", "needs %4.0f rpm | now %4.0f | flight %.2f s",
-                    s.flywheelRpm, shooter.getCurrentRpm(), s.flightTimeSec);
+            telemetry.addData("SHOT  ", "%3.0f in -> %4.0f rpm (%s) | now %4.0f",
+                    s.virtualDistanceIn, s.flywheelRpm,
+                    s.fromTable ? "TABLE" : "physics guess", shooter.getCurrentRpm());
         } else {
             telemetry.addData("SHOT  ", "%s | wheel %4.0f rpm",
                     aimOn ? s.failReason : "-", shooter.getCurrentRpm());
@@ -421,12 +461,18 @@ public class T18_AimShootTest extends OpMode {
                 Math.abs(lead) < 0.2 ? "" : (lead > 0 ? "LEFT" : "RIGHT"),
                 aim.isLeadEnabled() ? "ON" : "OFF");
 
-        if (!tunePage) {
-            telemetry.addData("TRIMS ", "aim %+.1f deg %s | distance eff %.2f%s",
+        if (page == PAGE_NORMAL) {
+            telemetry.addData("TRIMS ", "aim %+.1f deg %s | rpm %+.0f | table %d pts",
                     aimTrimDeg, aimTrimDeg == 0 ? "" : (aimTrimDeg > 0 ? "L" : "R"),
-                    BallType.POLLEN.getTransferEfficiency(),
-                    BallType.POLLEN.isEfficiencyTuned()
-                            ? String.format(" (was %.2f)", BallType.POLLEN.defaultTransferEfficiency) : "");
+                    ShotTable.getTrimRpm(), ShotTable.size());
+        } else if (page == PAGE_TABLE) {
+            telemetry.addLine("--- RPM TABLE (Back = next page) ---");
+            telemetry.addData("Here", "%.0f in  ->  %.0f rpm  (trim %+.0f)",
+                    s.virtualDistanceIn, s.flywheelRpm, ShotTable.getTrimRpm());
+            telemetry.addData("TABLE", ShotTable.describe());
+            telemetry.addLine("1 Stand still  2 RT shoot  3 short: UP  long: DOWN");
+            telemetry.addLine("4 Goes in? RIGHT = SAVE    LEFT = delete nearest");
+            telemetry.addLine("Save 4-5 distances. PHOTO this page when done!");
         } else {
             telemetry.addLine("--- TURRET TUNE (Back = leave) ---");
             telemetry.addData("Speed  MAX_POWER", "%.2f  (d-pad up/down)", RobotConstants.Turret.MAX_POWER);
@@ -452,7 +498,7 @@ public class T18_AimShootTest extends OpMode {
                 shooter.getBatteryVolts());
         telemetry.addLine();
         telemetry.addLine("GP2: RT shoot  LT+RT force  A aim  B stop  X forget  Y lead");
-        telemetry.addLine("     RB/LB transfer  R-stick turret  d-pad trims  Back tune");
+        telemetry.addLine("     RB/LB transfer  R-stick turret  d-pad trims  Back page");
         telemetry.update();
     }
 

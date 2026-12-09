@@ -185,9 +185,12 @@ public class AimController {
         double heading = odometry.getHeadingRad();
         double cos = Math.cos(heading);
         double sin = Math.sin(heading);
-        double muzzleFieldX = odometry.getX()
+        // While driving, aim from where the robot WILL be when the ball actually leaves (the
+        // belt takes ~0.1 s to carry it into the wheel), not from where it is now.
+        double ahead = leadEnabled ? RobotConstants.Shoot.RELEASE_LATENCY_SEC : 0;
+        double muzzleFieldX = odometry.getX() + odometry.getFieldVelX() * ahead
                 + RobotConstants.Shoot.MUZZLE_X_IN * cos - RobotConstants.Shoot.MUZZLE_Y_IN * sin;
-        double muzzleFieldY = odometry.getY()
+        double muzzleFieldY = odometry.getY() + odometry.getFieldVelY() * ahead
                 + RobotConstants.Shoot.MUZZLE_X_IN * sin + RobotConstants.Shoot.MUZZLE_Y_IN * cos;
 
         solution = Ballistics.solve(
@@ -333,6 +336,15 @@ public class AimController {
                 && turret.isOnTarget()
                 && shooter.isAtSpeed()
                 && hiveTracker.hasTarget();
+    }
+
+    /**
+     * The aim half of {@link #isReadyToFire()}: target known, shot possible, turret on it. The
+     * Feeder checks this BETWEEN balls of a volley (Feeder.setAimGate), so if the robot turns or
+     * swerves mid-volley the next ball waits for the turret instead of flying off.
+     */
+    public boolean isAimedForShot() {
+        return aimingEnabled && hiveTracker.hasTarget() && solution.valid && turret.isOnTarget();
     }
 
     /** One short line explaining what is blocking the shot, for the driver's telemetry. */

@@ -198,6 +198,7 @@ public abstract class TipAuto extends OpMode {
         ballSorter = new BallSorter(hardwareMap);
         feeder = new Feeder(hardwareMap, shooter);   // shooter: ends each burst on the RPM dip
         aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
+        feeder.setAimGate(aim::isAimedForShot);       // each ball also waits for the turret
 
         // The turret starts wherever it was left. On the CR-servo path there is no sensor to say
         // otherwise, so this declaration IS the turret's reference for the whole match: place it

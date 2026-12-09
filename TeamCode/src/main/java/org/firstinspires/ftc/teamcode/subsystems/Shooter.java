@@ -23,6 +23,8 @@ import java.util.Iterator;
  *   power = KV * target * (12 / battery volts)  +  KP * (target - rpm)      clamped 0..1
  *   the SAME power goes to Flywheel and flywheel_2
  * </pre>
+ * Plus one addition (2026-12-08): when a ball knocks the wheel more than RECOVER_BAND_RPM below
+ * target, the extra error uses KP_RECOVER, so the wheel is back to speed before the next ball.
  *
  * <p>Two motors on one shaft get one power from one loop. The earlier version ran the Hub's
  * velocity PID on each motor separately and averaged both encoders; on this robot only the
@@ -165,7 +167,15 @@ public class Shooter {
             return;
         }
         double ff = RobotConstants.Shoot.KV * commandedRpm * (12.0 / batteryVolts());
-        double fb = RobotConstants.Shoot.KP * (commandedRpm - filteredRpm);
+        double err = commandedRpm - filteredRpm;
+        double fb = RobotConstants.Shoot.KP * err;
+        // Recovery boost: a ball just knocked the wheel down. Past the band, the extra error gets
+        // the much stronger KP_RECOVER, so the wheel is back to speed before the next ball.
+        // Continuous at the band edge (no jump), and never acts when the wheel is too fast.
+        double band = RobotConstants.Shoot.RECOVER_BAND_RPM;
+        if (err > band) {
+            fb = RobotConstants.Shoot.KP * band + RobotConstants.Shoot.KP_RECOVER * (err - band);
+        }
         setPower(Range.clip(ff + fb, 0, 1));
     }
 

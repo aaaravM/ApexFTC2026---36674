@@ -411,6 +411,32 @@ public final class RobotConstants {
         public static final double KP = 0.00030;
         public static final double RPM_FILTER = 0.6;
 
+        /**
+         * RECOVERY BOOST (added 2026-12-08, on top of the team's KV/KP, which are unchanged).
+         *
+         * <p>Each ball knocks the wheel down ~150 RPM. With KP 0.0003 that error asks for only
+         * +0.045 power, so the wheel crawls back and the next ball leaves slow (short). When the
+         * wheel is more than RECOVER_BAND_RPM BELOW target, every extra RPM of error gets
+         * KP_RECOVER instead: 150 RPM down = full power, so it snaps back in a fraction of the time.
+         * Inside the band it is exactly the team's FF+P. Never acts when the wheel is too FAST.
+         * Set KP_RECOVER = KP to turn the boost off.
+         */
+        public static final double KP_RECOVER = 0.0020;
+        public static final double RECOVER_BAND_RPM = 40;
+
+        /**
+         * Measured shots: {distance inches, flywheel RPM} that SCORED, standing still. Filled in
+         * with T18's TABLE page (Back -> TABLE). Empty = the physics guesses the RPM.
+         * Example: {{45, 2150}, {62, 2300}, {80, 2450}}. Any order.
+         */
+        public static final double[][] RPM_TABLE = {};
+
+        /**
+         * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
+         * driving, the aim and RPM are worked out for where the robot WILL be by then.
+         */
+        public static final double RELEASE_LATENCY_SEC = 0.10;
+
         /** The team's tested shooting speed (ApexTeleOp / Shoot4Auto). Used by T17. */
         public static final double DEFAULT_RPM = 2350.0;
 
@@ -551,7 +577,26 @@ public final class RobotConstants {
          * count only reached 2, so a 2.5 s volley ran 1.6 s on an empty robot. 1.5 s still leaves
          * a wide margin over 0.9 s.
          */
-        public static final double VOLLEY_MAX_MS = 1500;
+        // 2026-12-08: 3000. Each ball now waits for the wheel to recover (below), so a full,
+        // accurate volley takes longer than 0.9 s. NO_BALL_MS ends it early when the robot is empty.
+        public static final double VOLLEY_MAX_MS = 3000;
+
+        /**
+         * ONE BALL AT A TIME, AT FULL SPEED (2026-12-08). In the 0.9 s volley the balls followed
+         * each other so closely that the wheel never got back to speed: 4 balls made one long
+         * dip, so balls 2-4 left slow. Now, during a volley, the feed STOPS (belt BRAKE holds the
+         * next ball) when the wheel is more than PAUSE_RPM off target, and STARTS again once it is
+         * back within RESUME_RPM -- every ball leaves at the right speed. If the wheel cannot get
+         * back within RECOVER_MAX_MS (flat battery), it feeds anyway rather than stall.
+         * false = the old non-stop feed.
+         */
+        public static final boolean WAIT_FOR_RECOVERY = true;
+        public static final double PAUSE_RPM = 80;
+        public static final double RESUME_RPM = 40;
+        public static final double RECOVER_MAX_MS = 400;
+
+        /** Feeding this long with no ball going through = robot empty, volley over. */
+        public static final double NO_BALL_MS = 800;
 
         /**
          * Intake direction for feeding. TRUE since 2026-12-07: in T17 the intake ran away from the
