@@ -17,7 +17,10 @@ import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
 import org.firstinspires.ftc.teamcode.util.Ballistics;
+import org.firstinspires.ftc.teamcode.vision.BiobuzzTags;
 import org.firstinspires.ftc.teamcode.vision.HiveTracker;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 
 import java.util.List;
 
@@ -114,7 +117,15 @@ public class T18_AimShootTest extends OpMode {
         odometry.update();
         hiveTracker.update(odometry, turret.getAngleRad());
 
+        // ---- Alliance: the turret only aims at OUR alliance's tags ----
+        if (gamepad1.b || gamepad2.b) RobotConstants.alliance = RobotConstants.Alliance.RED;
+        if (gamepad1.x || gamepad2.x) RobotConstants.alliance = RobotConstants.Alliance.BLUE;
+
         telemetry.addLine("T18 AIM + SHOOT TEST");
+        telemetry.addLine();
+        telemetry.addLine(String.format(">>> ALLIANCE: %s <<<   (B = RED, X = BLUE)",
+                RobotConstants.alliance));
+        telemetry.addData("TAGS", tagsLine());
         telemetry.addLine();
         telemetry.addLine("Turret pointing STRAIGHT FORWARD?  Robot still?");
         telemetry.addLine("Balls WILL fly. Safety glasses on.");
@@ -360,6 +371,7 @@ public class T18_AimShootTest extends OpMode {
         } else {
             telemetry.addData("HIVE  ", aim.isSearching() ? "searching (turret sweeping)" : "NOT SEEN");
         }
+        telemetry.addData("TAGS  ", "%s  [%s]", tagsLine(), RobotConstants.alliance);
 
         // ---- Shot ----
         if (s.valid) {
@@ -410,6 +422,31 @@ public class T18_AimShootTest extends OpMode {
         telemetry.addLine("GP2: RT shoot  LT+RT force  A aim  B stop  X forget  Y lead");
         telemetry.addLine("     RB/LB transfer  R-stick turret  d-pad trims  Back tune");
         telemetry.update();
+    }
+
+    /**
+     * Every tag group the camera sees right now, and whether it is being used:
+     * "RED SCORING 50% USED, BLUE AUDIENCE 25% other alliance". Says exactly why a visible tag
+     * is not being aimed at.
+     */
+    private String tagsLine() {
+        StringBuilder sb = new StringBuilder();
+        int singles = 0;
+        for (AprilTagDetection d : hiveTracker.getRawDetections()) {
+            if (!(d instanceof AprilTagClusterDetection)) { singles++; continue; }
+            AprilTagClusterDetection c = (AprilTagClusterDetection) d;
+            if (c.metadata == null) continue;
+            String why;
+            BiobuzzTags.Cluster known = BiobuzzTags.byShortName(c.metadata.shortName);
+            if (c.ftcPose == null) why = "no pose";
+            else if (c.percentClusterFound < RobotConstants.Hive.MIN_PERCENT_CLUSTER_FOUND) why = "too few tags";
+            else if (known != null && known.alliance != RobotConstants.alliance) why = "other alliance";
+            else why = "USED";
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(String.format("%s %d%% %s", c.metadata.shortName, c.percentClusterFound, why));
+        }
+        if (singles > 0) sb.append(sb.length() > 0 ? ", " : "").append(singles).append(" other tag(s)");
+        return sb.length() == 0 ? "none in view" : sb.toString();
     }
 
     /** "[---------|--*-------]": * is the target, | is where the turret points. */
