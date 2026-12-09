@@ -844,8 +844,17 @@ public final class RobotConstants {
         public static final double FY = 457.0;
         public static final double CX = 320.0;
         public static final double CY = 200.0;
-        /** Degrees the camera is tilted UP from level. Measure with a phone level app. */
-        public static final double PITCH_DEG = 12.0;
+        /**
+         * Degrees the camera is tilted UP from level. Measure with a phone level app.
+         *
+         * <p>2026-12-08: the team re-mounted the camera at 42.5 deg up (was 12). At 1280x720 the
+         * camera sees about 43 deg top to bottom, so it now sees from ~21 deg to ~64 deg above
+         * level. A tag is in view only while (tag height above lens) / (distance) is above
+         * tan(21 deg) = 0.39 -- e.g. a tag 24 in above the lens drops out of the bottom of the
+         * picture beyond about 60 in. If the HIVE disappears at long range, lower the camera.
+         * Used to turn the tag's in-picture elevation into its height, so it must match the mount.
+         */
+        public static final double PITCH_DEG = 42.5;
 
         /**
          * Turret rotation axis, relative to the robot's tracking point, INCHES (+X forward, +Y left).

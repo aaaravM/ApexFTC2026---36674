@@ -364,10 +364,14 @@ public class T18_AimShootTest extends OpMode {
 
         // ---- Camera / target ----
         if (seen) {
-            telemetry.addData("HIVE  ", "%s  %.0f in  (%s, %.2f s)",
+            // Where the tag sits in the picture, up/down. The picture spans about +/-21 deg, so
+            // past ~17 deg it is about to fall off the top or bottom edge.
+            double el = hiveTracker.getLastElevationDeg();
+            String edge = el < -17 ? "  NEAR BOTTOM EDGE" : el > 17 ? "  NEAR TOP EDGE" : "";
+            telemetry.addData("HIVE  ", "%s  %.0f in  (%s, %.2f s)  pic %+.0f deg%s",
                     hiveTracker.getLastClusterName(), hiveTracker.getLastRange(),
                     hiveTracker.isSightingLive() ? "LIVE" : "remembered",
-                    hiveTracker.getEstimateAgeSec());
+                    hiveTracker.getEstimateAgeSec(), el, edge);
         } else {
             telemetry.addData("HIVE  ", aim.isSearching() ? "searching (turret sweeping)" : "NOT SEEN");
         }
