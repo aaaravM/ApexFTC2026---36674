@@ -222,27 +222,66 @@ public class Turret {
     /**
      * Command an angle in the FIELD frame; the turret then holds that bearing while the chassis
      * drives and spins around it.
+     *
+     * <p>Since 2026-12-09 this picks the way round NEAREST to where the turret is now, even if
+     * that is past a limit (the turret then parks at the limit, see activeErrorRad). Going the
+     * long way round is a FLIP, decided and run by AimController at a fast, steady speed -- the
+     * old behaviour crept round at aiming speed and gave up halfway when the HIVE estimate expired.
      */
     public void setTargetFieldAngleRad(double fieldAngleRad, double robotHeadingRad) {
-        targetAngleRad = reachable(Ballistics.wrapRad(fieldAngleRad - robotHeadingRad));
+        targetAngleRad = nearestRep(Ballistics.wrapRad(fieldAngleRad - robotHeadingRad));
+    }
+
+    public static double softLo() {
+        return RobotConstants.Turret.MIN_ANGLE_RAD + RobotConstants.Turret.LIMIT_MARGIN_RAD;
+    }
+
+    public static double softHi() {
+        return RobotConstants.Turret.MAX_ANGLE_RAD - RobotConstants.Turret.LIMIT_MARGIN_RAD;
+    }
+
+    /** The way to write this direction (+/- whole turns) that is nearest the turret now. */
+    public double nearestRep(double angleRad) {
+        double best = angleRad;
+        for (int k = -2; k <= 2; k++) {
+            double a = angleRad + k * 2 * Math.PI;
+            if (Math.abs(a - estAngleRad) < Math.abs(best - estAngleRad)) best = a;
+        }
+        return best;
     }
 
     /**
-     * The travel is more than a full turn (185 left + 260 right), so one direction can often be
-     * reached two ways, 360 deg apart. Pick the way that is INSIDE the soft limits and nearest to
-     * where the turret is now; if neither fits, clamp. Without this the turret could park against
-     * a stop forever, pushing the short way, when the long way round was open.
+     * The way to write this direction that lies INSIDE the soft limits, going in direction
+     * {@code dir} (+1 left, -1 right) from where the turret is now. NaN if there is none that way.
+     * The travel is more than a full turn, so for a flip there always is one.
      */
-    private double reachable(double angleRad) {
-        double lo = RobotConstants.Turret.MIN_ANGLE_RAD + RobotConstants.Turret.LIMIT_MARGIN_RAD;
-        double hi = RobotConstants.Turret.MAX_ANGLE_RAD - RobotConstants.Turret.LIMIT_MARGIN_RAD;
+    public double repInsideToward(double angleRad, int dir) {
         double best = Double.NaN;
         for (int k = -2; k <= 2; k++) {
             double a = angleRad + k * 2 * Math.PI;
-            if (a < lo || a > hi) continue;
+            if (a < softLo() || a > softHi()) continue;
+            if (Math.signum(a - estAngleRad) != dir) continue;
             if (Double.isNaN(best) || Math.abs(a - estAngleRad) < Math.abs(best - estAngleRad)) best = a;
         }
-        return Double.isNaN(best) ? Range.clip(angleRad, lo, hi) : best;
+        return best;
+    }
+
+    /**
+     * Where the turret has to point to be on target right now, robot frame, nearest way round.
+     * From the camera when it is live, otherwise from the commanded angle. May be PAST a limit.
+     */
+    public double getDesiredAngleRad() {
+        if (isVisionFresh() && RobotConstants.Turret.PREFER_VISION_ERROR) {
+            return estAngleRad + compensatedVisionError();
+        }
+        return targetAngleRad;
+    }
+
+    /** The target is past a soft limit: the turret is parked at the limit, NOT on target. */
+    public boolean isTargetBeyondLimit() {
+        double g = getDesiredAngleRad();
+        double tol = RobotConstants.Turret.TOLERANCE_RAD;
+        return g > softHi() + tol || g < softLo() - tol;
     }
 
     /**
@@ -361,8 +400,9 @@ public class Turret {
         // not move again until the error passes RESUME. A single threshold makes the turret
         // chatter on it -- every camera frame's noise flips it between "move" and "stop".
         double rate;
-        if (!Double.isNaN(scanRateCmd)) {
-            // Searching: a steady sweep speed, slow enough for the camera to catch the tags.
+        boolean scanning = !Double.isNaN(scanRateCmd);
+        if (scanning) {
+            // Searching / flipping: a steady speed, slow enough for the camera to catch the tags.
             holding = false;
             rate = scanRateCmd;
             scanRateCmd = Double.NaN;
@@ -409,8 +449,8 @@ public class Turret {
         if (estAngleRad <= RobotConstants.Turret.MIN_ANGLE_RAD + margin && power < 0) power = 0;
         if (estAngleRad >= RobotConstants.Turret.MAX_ANGLE_RAD - margin && power > 0) power = 0;
 
-        power = Range.clip(power, -RobotConstants.Turret.MAX_POWER,
-                RobotConstants.Turret.MAX_POWER);
+        double cap = scanning ? scanMaxPower : RobotConstants.Turret.MAX_POWER;
+        power = Range.clip(power, -cap, cap);
 
         // RAMP (from the team's working TurretAutoAim): speeding up or reversing is limited per
         // loop so it never jerks; slowing down and stopping are always instant.
@@ -449,22 +489,20 @@ public class Turret {
      * otherwise the dead-reckoned difference from the commanded angle.
      */
     private double activeErrorRad() {
-        if (isVisionFresh() && RobotConstants.Turret.PREFER_VISION_ERROR) {
-            // Latency-compensated: take off what the turret and chassis have turned since the
-            // frame. Both turning CCW shrink a target-to-the-left (positive) error.
-            double err = visionErrorRad
-                    - (motionRad - visionRefMotion)
-                    - (headingRad - visionRefHeading);
-            // Past a stop the short way? Go the long way round if that one is open.
-            double lo = RobotConstants.Turret.MIN_ANGLE_RAD + RobotConstants.Turret.LIMIT_MARGIN_RAD;
-            double hi = RobotConstants.Turret.MAX_ANGLE_RAD - RobotConstants.Turret.LIMIT_MARGIN_RAD;
-            double goal = estAngleRad + err;
-            if (goal > hi && goal - 2 * Math.PI >= lo) err -= 2 * Math.PI;
-            else if (goal < lo && goal + 2 * Math.PI <= hi) err += 2 * Math.PI;
-            return err;
-        }
-        // Not wrapped: the target is already chosen on the reachable side (see reachable()).
-        return targetAngleRad - estAngleRad;
+        // Past a limit: aim at the limit and wait there. Going round the other way is a FLIP,
+        // run by AimController.
+        double goal = Range.clip(getDesiredAngleRad(), softLo(), softHi());
+        return goal - estAngleRad;
+    }
+
+    /**
+     * Camera bearing, latency-compensated: take off what the turret and chassis have turned since
+     * the frame. Both turning CCW shrink a target-to-the-left (positive) error.
+     */
+    private double compensatedVisionError() {
+        return visionErrorRad
+                - (motionRad - visionRefMotion)
+                - (headingRad - visionRefHeading);
     }
 
     // ==============================================================================================
@@ -513,6 +551,7 @@ public class Turret {
 
     /** On target: inside the stop zone (and, while parked there, until it drifts past RESUME). */
     public boolean isOnTarget() {
+        if (isTargetBeyondLimit()) return false;   // parked at a limit, pointing short of it
         double e = Math.abs(activeErrorRad());
         return holding ? e < RobotConstants.Turret.RESUME_RAD : e < RobotConstants.Turret.TOLERANCE_RAD;
     }
@@ -521,7 +560,18 @@ public class Turret {
      * Sweep at this rate (rad/s, + = left) on the NEXT update() instead of aiming. Used while
      * searching for the HIVE. Soft limits, ramp and the chassis-rotation feedforward still apply.
      */
-    public void commandScanRate(double rateRadPerSec) { scanRateCmd = rateRadPerSec; }
+    public void commandScanRate(double rateRadPerSec) {
+        scanRateCmd = rateRadPerSec;
+        scanMaxPower = RobotConstants.Turret.MAX_POWER;
+    }
+
+    /** Same, with its own power cap: a flip or full sweep needs more than MAX_POWER allows. */
+    public void commandScanRate(double rateRadPerSec, double maxPower) {
+        scanRateCmd = rateRadPerSec;
+        scanMaxPower = maxPower;
+    }
+
+    private double scanMaxPower = RobotConstants.Turret.MAX_POWER;
 
     public double getErrorDeg() { return Math.toDegrees(activeErrorRad()); }
 

@@ -206,8 +206,18 @@ public final class RobotConstants {
         /** Deadband on the joysticks, to stop drift from a worn gamepad. */
         public static final double STICK_DEADBAND = 0.05;
 
-        /** Multiplier applied when the driver holds the slow-mode trigger. */
-        public static final double SLOW_MODE_SCALE = 0.35;
+        /**
+         * SLOW MODE speed, 0..1 (0.55 = 55% of full speed). Not final: the driver changes it
+         * live with GP1 d-pad up/down in the APEX TeleOp. Put the number you like here.
+         */
+        public static double SLOW_MODE_SCALE = 0.55;
+
+        /**
+         * Stick feel. 1.0 = linear (half stick = half speed, feels most "instant"), 2.0 = squared
+         * (half stick = quarter speed: fine control, but small pushes feel slow to respond).
+         * 1.5 is in between. Was 2.0 everywhere until 2026-12-09.
+         */
+        public static double STICK_CURVE = 1.5;
 
         /** P gain for the "snap to heading" helper, in power per radian of error. TUNE ME. */
         public static final double HEADING_LOCK_KP = 1.2;
@@ -407,21 +417,43 @@ public final class RobotConstants {
          * same power to both motors. RPM_FILTER smooths the encoder: 0.6 keeps 60% of the old
          * reading each loop.
          */
-        public static final double KV = 0.000373;
-        public static final double KP = 0.00030;
+        // ---- PIDF (2026-12-09, anish-experiment). Not final: T19 changes them live. ----------
+        //
+        //   power = (KS + KV * rpm) * (12 / battery volts)      <- F: feedforward, voltage-scaled
+        //         +  KP * error                                 <- P: the team's 0.00030
+        //         +  KI * (sum of error over time)              <- I: only within I_ZONE_RPM
+        //
+        // KV and KP are the team's tuned values (FlywheelPIDFTuner / ApexTeleOp / Shoot4Auto).
+        // The voltage scaling is what keeps a sagging battery from slowing the wheel: at 11.5 V
+        // the feedforward is automatically 4% bigger than at 12 V. KI cleans up whatever small
+        // steady error is left (worn battery, warm motor) over about a second, and only near the
+        // target, so it cannot wind up during spin-up or a shot's dip and cause overshoot.
+        public static double KS = 0.0;
+        public static double KV = 0.000373;
+        public static double KP = 0.00030;
+        public static double KI = 0.00030;
+        public static double I_ZONE_RPM = 100;
+        public static double I_MAX_POWER = 0.08;
+
+        /** Kept for older tests. The Shooter now uses RPM_FILTER_TAU_SEC instead. */
         public static final double RPM_FILTER = 0.6;
 
         /**
-         * RECOVERY BOOST (added 2026-12-08, on top of the team's KV/KP, which are unchanged).
-         *
-         * <p>Each ball knocks the wheel down ~150 RPM. With KP 0.0003 that error asks for only
-         * +0.045 power, so the wheel crawls back and the next ball leaves slow (short). When the
-         * wheel is more than RECOVER_BAND_RPM BELOW target, every extra RPM of error gets
-         * KP_RECOVER instead: 150 RPM down = full power, so it snaps back in a fraction of the time.
-         * Inside the band it is exactly the team's FF+P. Never acts when the wheel is too FAST.
-         * Set KP_RECOVER = KP to turn the boost off.
+         * Speed smoothing as a TIME, seconds. The team's "0.6 per loop" was tuned in a short, fast
+         * loop (~20 ms). The full robot's loop is slower, and a per-loop filter then lags much
+         * more: the controller sees the speed late and overshoots. A time constant smooths the
+         * same amount at any loop speed. 0.04 s = the team's 0.6 at a 20 ms loop.
          */
-        public static final double KP_RECOVER = 0.0020;
+        public static double RPM_FILTER_TAU_SEC = 0.04;
+
+        /**
+         * RECOVERY BOOST: OFF since 2026-12-09. It pushed full power after each ball until the
+         * wheel was ~110 rpm short and then let go, and with the speed reading lagging behind it
+         * OVERSHOT -- the overshooting the team saw. Off = exactly the team's PIDF. The volley
+         * still waits for the wheel to recover between balls (Feed.WAIT_FOR_RECOVERY).
+         */
+        public static boolean RECOVERY_BOOST = false;
+        public static double KP_RECOVER = 0.0008;
         public static final double RECOVER_BAND_RPM = 40;
 
         /**
@@ -593,7 +625,18 @@ public final class RobotConstants {
          * back within RECOVER_MAX_MS (flat battery), it feeds anyway rather than stall.
          * false = the old non-stop feed.
          */
-        public static final boolean WAIT_FOR_RECOVERY = true;
+        public static boolean WAIT_FOR_RECOVERY = true;
+
+        /**
+         * TeleOp transfer button power when the INTAKE IS OFF, 0..1. Not final: T20 changes it.
+         */
+        public static double TRANSFER_CLICK_POWER = 1.0;
+
+        /**
+         * Transfer power while the INTAKE IS RUNNING, 0..1 (0.30 = 30%). Keeps balls moving up
+         * gently instead of slamming them into the flywheel. Not final: tune it in T20.
+         */
+        public static double TRANSFER_WITH_INTAKE_POWER = 0.30;
         public static final double PAUSE_RPM = 80;
         public static final double RESUME_RPM = 40;
         public static final double RECOVER_MAX_MS = 400;
@@ -831,6 +874,25 @@ public final class RobotConstants {
          * twice a second at the bring-up power.
          */
         public static final double SEARCH_ARC_RAD = Math.toRadians(45);
+
+        // ---- FLIP: past a limit, spin the other way round to the far side (2026-12-09) -------
+        //
+        // The travel is 185 left + 260 right = more than a full turn, so every direction can be
+        // reached. When the HIVE goes past a limit (the robot turned), the turret spins the
+        // OTHER way, all the way round, and picks the HIVE up on the far side. If it sees our
+        // HIVE on the way, it stops and locks on right there. The same happens while searching:
+        // a sweep that reaches a limit turns round and crosses the whole travel to the other one.
+
+        /** Turret speed during a flip, rad/s. Fast, but slow enough for the camera to catch tags. */
+        public static double FLIP_RATE_RAD_S = Math.toRadians(150);
+        /** Power cap during a flip / full sweep (MAX_POWER is for smooth aiming, too slow here). */
+        public static double FLIP_MAX_POWER = 0.6;
+        /** Start a flip only once the HIVE is this far past a limit (no flip-flopping on it). */
+        public static final double FLIP_TRIGGER_RAD = Math.toRadians(5);
+        /** A flip is finished this close to its goal. */
+        public static final double FLIP_DONE_RAD = Math.toRadians(8);
+        /** Search: speed of the full limit-to-limit sweep once the short arc found nothing. */
+        public static double FULL_SCAN_RATE_RAD_S = Math.toRadians(90);
 
         /**
          * Reject a vision-derived turret angle this far from the current estimate. A residual

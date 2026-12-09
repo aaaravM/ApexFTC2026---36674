@@ -113,9 +113,19 @@ public class MecanumDrive {
 
     public void stop() { driveRobotCentric(0, 0, 0); }
 
-    /** Applies the deadband and squares the input for finer control near centre. */
+    /**
+     * Deadband, then the response curve {@link RobotConstants.Drive#STICK_CURVE}.
+     *
+     * <p>The deadband is RESCALED (2026-12-09): output starts at 0 right at the deadband edge and
+     * still reaches 1 at full stick. Before, the first 5% of stick did nothing and the next push
+     * jumped. And the curve used to be squared, so half stick gave only a quarter of the power:
+     * small pushes felt like the robot was slow to respond. 1.5 is the new default.
+     */
     public static double shapeStick(double raw) {
-        if (Math.abs(raw) < RobotConstants.Drive.STICK_DEADBAND) return 0;
-        return Math.copySign(raw * raw, raw);
+        double db = RobotConstants.Drive.STICK_DEADBAND;
+        double a = Math.abs(raw);
+        if (a < db) return 0;
+        double t = Math.min(1.0, (a - db) / (1.0 - db));
+        return Math.copySign(Math.pow(t, RobotConstants.Drive.STICK_CURVE), raw);
     }
 }

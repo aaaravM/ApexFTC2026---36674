@@ -153,10 +153,33 @@ public class Shooter {
 
     /** Read the speed and re-apply the power. Call exactly once per loop, before reading. */
     public void update() {
+        long now = System.nanoTime();
         rawRpm = readRpm(primary);
-        double f = RobotConstants.Shoot.RPM_FILTER;
-        filteredRpm = f * filteredRpm + (1 - f) * rawRpm;
-        lastSampleNano = System.nanoTime();
+
+        // Smoothing by TIME, not per loop: the same lag whether the loop takes 10 ms or 40 ms.
+        // (The team's 0.6-per-loop was tuned in a fast loop; on the full robot it lagged ~3x
+        // more, so the controller reacted late and overshot.)
+        double dt = lastSampleNano < 0 ? 0.02 : (now - lastSampleNano) / 1e9;
+        if (dt <= 0) dt = 0.001;
+        if (dt > 0.25) dt = 0.25;
+        double tau = RobotConstants.Shoot.RPM_FILTER_TAU_SEC;
+        double a = tau <= 0 ? 0 : Math.exp(-dt / tau);
+        filteredRpm = a * filteredRpm + (1 - a) * rawRpm;
+        lastSampleNano = now;
+
+        // ---- I term: only near the target, never while saturated (no wind-up, no overshoot) --
+        if (!rawMode && goalRpm > 0 && commandedRpm > 0 && RobotConstants.Shoot.KI > 0) {
+            double err = commandedRpm - filteredRpm;
+            boolean pushingIntoLimit = (power >= 1.0 && err > 0) || (power <= 0.0 && err < 0);
+            if (Math.abs(err) < RobotConstants.Shoot.I_ZONE_RPM && !pushingIntoLimit) {
+                integral += err * dt;
+            }
+            double maxI = RobotConstants.Shoot.I_MAX_POWER / RobotConstants.Shoot.KI;
+            integral = Range.clip(integral, -maxI, maxI);
+        } else if (goalRpm <= 0) {
+            integral = 0;
+        }
+
         if (!rawMode) applyControl();
     }
 
@@ -166,18 +189,32 @@ public class Shooter {
             setPower(0);
             return;
         }
-        double ff = RobotConstants.Shoot.KV * commandedRpm * (12.0 / batteryVolts());
+        // F: feedforward, scaled by the battery so a sagging battery still gives the same speed.
+        lastFf = (RobotConstants.Shoot.KS + RobotConstants.Shoot.KV * commandedRpm)
+                * (12.0 / batteryVolts());
         double err = commandedRpm - filteredRpm;
-        double fb = RobotConstants.Shoot.KP * err;
-        // Recovery boost: a ball just knocked the wheel down. Past the band, the extra error gets
-        // the much stronger KP_RECOVER, so the wheel is back to speed before the next ball.
-        // Continuous at the band edge (no jump), and never acts when the wheel is too fast.
+        // P: the team's gain.
+        lastP = RobotConstants.Shoot.KP * err;
+        // Optional recovery boost (OFF by default -- it caused overshoot, see RobotConstants).
         double band = RobotConstants.Shoot.RECOVER_BAND_RPM;
-        if (err > band) {
-            fb = RobotConstants.Shoot.KP * band + RobotConstants.Shoot.KP_RECOVER * (err - band);
+        if (RobotConstants.Shoot.RECOVERY_BOOST && err > band) {
+            lastP = RobotConstants.Shoot.KP * band + RobotConstants.Shoot.KP_RECOVER * (err - band);
         }
-        setPower(Range.clip(ff + fb, 0, 1));
+        // I: slow clean-up of any steady error.
+        lastI = RobotConstants.Shoot.KI * integral;
+        setPower(Range.clip(lastFf + lastP + lastI, 0, 1));
     }
+
+    private double integral;
+    private double lastFf, lastP, lastI;
+
+    /** Parts of the last power command, for the PIDF tuner: feedforward, P, I. */
+    public double getFfPower() { return lastFf; }
+    public double getPPower() { return lastP; }
+    public double getIPower() { return lastI; }
+
+    /** Forget the I term (e.g. after changing KI in the tuner). */
+    public void resetIntegral() { integral = 0; }
 
     private void setPower(double p) {
         power = p;
@@ -188,9 +225,11 @@ public class Shooter {
     /** Battery volts, read at most every 100 ms (each read is a trip over the Hub's bus). */
     private double batteryVolts() {
         long now = System.nanoTime();
-        if (battery != null && (lastVoltNano < 0 || now - lastVoltNano > 100_000_000L)) {
+        if (battery != null && (lastVoltNano < 0 || now - lastVoltNano > 50_000_000L)) {
             double v = battery.getVoltage();
-            if (v > 6) volts = v;   // ignore a junk reading rather than divide by it
+            // Ignore a junk reading rather than divide by it; smooth lightly so one noisy sample
+            // does not kick the power, but a real sag (a volley, the drive) is followed in ~0.1 s.
+            if (v > 6) volts = lastVoltNano < 0 ? v : 0.5 * volts + 0.5 * v;
             lastVoltNano = now;
         }
         return volts;
@@ -285,6 +324,16 @@ public class Shooter {
 
     /** Flywheel motor current, amps. */
     public double getCurrentAmps() {
-        return primary.getCurrent(CurrentUnit.AMPS);
+        // A current read is its own trip to the Hub (bulk reads don't include it) and the
+        // telemetry asked for it up to twice a loop. 4 times a second is plenty for a jam check.
+        long now = System.nanoTime();
+        if (lastAmpsNano < 0 || now - lastAmpsNano > 250_000_000L) {
+            amps = primary.getCurrent(CurrentUnit.AMPS);
+            lastAmpsNano = now;
+        }
+        return amps;
     }
+
+    private double amps;
+    private long lastAmpsNano = -1;
 }

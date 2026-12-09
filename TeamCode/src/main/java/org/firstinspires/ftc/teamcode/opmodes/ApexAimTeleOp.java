@@ -1,17 +1,489 @@
 package org.firstinspires.ftc.teamcode.opmodes;
 
+import com.qualcomm.hardware.lynx.LynxModule;
+import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.Gamepad;
 
-import org.firstinspires.ftc.teamcode.opmodes.tuning.T18_AimShootTest;
+import org.firstinspires.ftc.robotcore.external.Telemetry;
+import org.firstinspires.ftc.teamcode.AimController;
+import org.firstinspires.ftc.teamcode.RobotConstants;
+import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
+import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Intake;
+import org.firstinspires.ftc.teamcode.subsystems.MecanumDrive;
+import org.firstinspires.ftc.teamcode.subsystems.Odometry;
+import org.firstinspires.ftc.teamcode.subsystems.Shooter;
+import org.firstinspires.ftc.teamcode.subsystems.Turret;
+import org.firstinspires.ftc.teamcode.util.BallType;
+import org.firstinspires.ftc.teamcode.util.Ballistics;
+import org.firstinspires.ftc.teamcode.util.ShotTable;
+import org.firstinspires.ftc.teamcode.vision.HiveTracker;
+
+import java.util.List;
 
 /**
- * The 2-player match TeleOp with auto-aim and shoot-on-the-move. It IS T18 (same code, same
- * buttons), listed under the TeleOp menu with a match name so the drive team can find it.
- * Change T18 and this changes with it.
+ * APEX MATCH TELEOP -- 2 players, auto-aim turret, shoot on the move.
  *
- * GP1 = DRIVER: drive + intake.   GP2 = GUNNER: shooting.
- * Before INIT: turret pointing STRAIGHT FORWARD.
+ * <h2>Gamepad 1 = DRIVER (drive + intake)</h2>
+ * <pre>
+ *   Left stick      drive / strafe          Right stick   turn
+ *   RT  (click)     intake IN   on/off      LT (click)    intake OUT (reverse) on/off
+ *   RB  (click)     transfer    on/off      LB (hold)     transfer backward (un-jam)
+ *   Y   (click)     SLOW MODE   on/off      D-pad up/dn   slow-mode speed +/- 5%
+ *   B               intake + transfer OFF   X             robot- / field-centric
+ *   Back            field-centric: "the way I face now is forward"
+ * </pre>
+ * While the intake runs, the transfer runs at only {@code Feed.TRANSFER_WITH_INTAKE_POWER}
+ * (30%); with the intake off it runs at {@code Feed.TRANSFER_CLICK_POWER}.
+ *
+ * <h2>Gamepad 2 = GUNNER (shooting)</h2>
+ * <pre>
+ *   RT  (tap)       SHOOT ALL BALLS (waits for READY, then bursts them all in)
+ *   LT + RT         shoot NOW, skip the aim check
+ *   A               auto-aim + flywheel on/off      B   STOP everything
+ *   X               forget target, look again       Y   moving-shot lead on/off
+ *   D-pad up/down   farther / shorter (RPM +/-25)   D-pad left/right  aim trim
+ *   Right stick     turn turret by hand             RB (click) transfer on/off
+ *   LB  (hold)      transfer backward               L-stick CLICK  ACCURATE / FAST burst
+ *   Back            RPM TABLE page (teach RPM per distance)
+ * </pre>
+ *
+ * <p>Before INIT: turret pointing STRAIGHT FORWARD, robot still.
  */
 @TeleOp(name = "APEX TeleOp (auto-aim)", group = "Comp")
-public class ApexAimTeleOp extends T18_AimShootTest {
+public class ApexAimTeleOp extends OpMode {
+
+    private static final double MANUAL_TURRET_POWER = 0.35;
+    private static final double AIM_TRIM_STEP_DEG = 0.5;
+    private static final double RPM_TRIM_STEP = 25;
+    private static final double SLOW_STEP = 0.05;
+
+    // ---- Hardware ----
+    private List<LynxModule> hubs;
+    private MecanumDrive drive;
+    private Odometry odometry;
+    private Turret turret;
+    private Shooter shooter;
+    private BallSorter ballSorter;
+    private HiveTracker hiveTracker;
+    private AimController aim;
+    private Feeder feeder;
+
+    // ---- Driver ----
+    private boolean fieldCentric = false;
+    private double fieldForwardRad = 0;
+    private boolean slowMode = false;
+    private int intakeMode = 0;          // +1 in, -1 out, 0 off
+    private boolean transferOn = false;
+
+    // ---- Gunner ----
+    private boolean aimOn = true;
+    private boolean shotPending = false;
+    private boolean tablePage = false;
+    private double aimTrimDeg = 0;
+    private boolean wasReady, wasVolley;
+    private String note = "";
+    private int ledState = -1;
+
+    private final Gamepad prev1 = new Gamepad();
+    private final Gamepad prev2 = new Gamepad();
+
+    // ---- Loop timing ----
+    private long lastLoopNano;
+    private double loopMs, loopMaxMs, windowMaxMs;
+    private long windowStartNano;
+
+    @Override
+    public void init() {
+        hubs = hardwareMap.getAll(LynxModule.class);
+        for (LynxModule hub : hubs) hub.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
+
+        drive = new MecanumDrive(hardwareMap);
+        odometry = new Odometry(hardwareMap);          // robot must be still: IMU calibrates
+        turret = new Turret(hardwareMap);
+        shooter = new Shooter(hardwareMap);
+        ballSorter = new BallSorter(hardwareMap);
+        hiveTracker = new HiveTracker(hardwareMap);
+        aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
+        feeder = new Feeder(hardwareMap, shooter);
+        feeder.setAimGate(aim::isAimedForShot);
+
+        turret.zeroHere();                             // turret MUST be pointing straight forward
+        aim.setAssumedBall(BallType.POLLEN);
+        aim.setSearchCentreRad(0);
+        aim.setPreSpinRpm(Math.min(RobotConstants.Shoot.DEFAULT_RPM,
+                RobotConstants.Shoot.MAX_FLYWHEEL_RPM));
+
+        telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
+        // 100 ms, not 50: telemetry shares the WiFi with the gamepads. Halving it frees air time
+        // and the screen still updates 10 times a second.
+        telemetry.setMsTransmissionInterval(100);
+        telemetry.addLine("APEX TeleOp -- starting camera...");
+        telemetry.update();
+        hiveTracker.setManualExposure();
+    }
+
+    @Override
+    public void init_loop() {
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+        odometry.update();
+        hiveTracker.update(odometry, turret.getAngleRad());
+
+        if (gamepad1.b || gamepad2.b) RobotConstants.alliance = RobotConstants.Alliance.RED;
+        if (gamepad1.x || gamepad2.x) RobotConstants.alliance = RobotConstants.Alliance.BLUE;
+
+        telemetry.addLine("APEX TELEOP (auto-aim)");
+        telemetry.addLine();
+        telemetry.addLine(String.format(">>> ALLIANCE: %s <<<   (B = RED, X = BLUE)",
+                RobotConstants.alliance));
+        telemetry.addLine("Turret pointing STRAIGHT FORWARD?  Robot still?");
+        telemetry.addLine();
+        telemetry.addData("Camera", "%s  %.0f fps", hiveTracker.getVisionPortal().getCameraState(),
+                hiveTracker.getVisionPortal().getFps());
+        telemetry.addData("HIVE", hiveTracker.hasTarget()
+                ? String.format("SEEN  %s  %.0f in", hiveTracker.getLastClusterName(),
+                        hiveTracker.getLastRange())
+                : "not seen yet (fine -- the turret will look for it)");
+        telemetry.addData("Odometry", odometry.getStatusText());
+        telemetry.addLine();
+        telemetry.addLine("GP1 = DRIVER (drive + intake)   GP2 = GUNNER (shoot)");
+        telemetry.addLine("Press START.");
+        telemetry.update();
+    }
+
+    @Override
+    public void start() {
+        hiveTracker.pauseLiveView();   // frees CPU for the loop; tags are still detected
+        lastLoopNano = System.nanoTime();
+        windowStartNano = lastLoopNano;
+        fieldForwardRad = odometry.getHeadingRad();
+    }
+
+    @Override
+    public void loop() {
+        for (LynxModule hub : hubs) hub.clearBulkCache();
+        timing();
+
+        odometry.update();
+        ballSorter.update();
+        hiveTracker.update(odometry, turret.getAngleRad(), turret.getRateRadPerSec());
+
+        driver();
+        gunner();
+
+        aim.setAimingEnabled(aimOn);
+        aim.update();
+        fire();
+        mechanisms();
+        feeder.update();
+
+        lights();
+        screen();
+
+        prev1.copy(gamepad1);
+        prev2.copy(gamepad2);
+    }
+
+    private void timing() {
+        long now = System.nanoTime();
+        double ms = (now - lastLoopNano) / 1e6;
+        lastLoopNano = now;
+        loopMs = 0.9 * loopMs + 0.1 * ms;
+        windowMaxMs = Math.max(windowMaxMs, ms);
+        if (now - windowStartNano > 2_000_000_000L) {   // worst loop of the last 2 seconds
+            loopMaxMs = windowMaxMs;
+            windowMaxMs = 0;
+            windowStartNano = now;
+        }
+    }
+
+    /** A trigger used as a button: true once per squeeze. */
+    private static boolean click(float trigger, boolean[] held) {
+        if (!held[0] && trigger > 0.5) { held[0] = true; return true; }
+        if (held[0] && trigger < 0.2) held[0] = false;
+        return false;
+    }
+
+    private final boolean[] rt1 = new boolean[1], lt1 = new boolean[1], rt2 = new boolean[1];
+
+    // =============================================================================================
+    // GAMEPAD 1 -- DRIVER
+    // =============================================================================================
+
+    private void driver() {
+        // ---- Slow mode: Y toggles, d-pad up/down changes its speed ----
+        if (gamepad1.y && !prev1.y) {
+            slowMode = !slowMode;
+            gamepad1.rumble(slowMode ? 300 : 120);
+        }
+        if (gamepad1.dpad_up && !prev1.dpad_up) {
+            RobotConstants.Drive.SLOW_MODE_SCALE =
+                    Math.min(1.0, RobotConstants.Drive.SLOW_MODE_SCALE + SLOW_STEP);
+        }
+        if (gamepad1.dpad_down && !prev1.dpad_down) {
+            RobotConstants.Drive.SLOW_MODE_SCALE =
+                    Math.max(0.2, RobotConstants.Drive.SLOW_MODE_SCALE - SLOW_STEP);
+        }
+
+        if (gamepad1.x && !prev1.x) { fieldCentric = !fieldCentric; gamepad1.rumble(150); }
+        if (gamepad1.back && !prev1.back) { fieldForwardRad = odometry.getHeadingRad(); gamepad1.rumble(150); }
+
+        double forward = MecanumDrive.shapeStick(-gamepad1.left_stick_y);
+        double left    = MecanumDrive.shapeStick(-gamepad1.left_stick_x);
+        double turn    = MecanumDrive.shapeStick(-gamepad1.right_stick_x);
+        double scale   = slowMode ? RobotConstants.Drive.SLOW_MODE_SCALE : 1.0;
+        if (fieldCentric) {
+            drive.driveFieldCentric(forward * scale, left * scale, turn * scale,
+                    Ballistics.wrapRad(odometry.getHeadingRad() - fieldForwardRad));
+        } else {
+            drive.driveRobotCentric(forward * scale, left * scale, turn * scale);
+        }
+
+        // ---- Intake: RT click = IN on/off, LT click = OUT on/off ----
+        if (click(gamepad1.right_trigger, rt1)) intakeMode = intakeMode == 1 ? 0 : 1;
+        if (click(gamepad1.left_trigger, lt1))  intakeMode = intakeMode == -1 ? 0 : -1;
+
+        // ---- Transfer: RB click on/off ----
+        if (gamepad1.right_bumper && !prev1.right_bumper) transferOn = !transferOn;
+
+        // ---- B: intake + transfer off ----
+        if (gamepad1.b && !prev1.b) { intakeMode = 0; transferOn = false; }
+    }
+
+    // =============================================================================================
+    // GAMEPAD 2 -- GUNNER
+    // =============================================================================================
+
+    private void gunner() {
+        if (gamepad2.a && !prev2.a) {
+            aimOn = !aimOn;
+            if (!aimOn) { shotPending = false; feeder.cancelQueued(); }
+            note = aimOn ? "Auto-aim ON" : "Auto-aim OFF (turret released, flywheel coasting)";
+        }
+        if (gamepad2.b && !prev2.b) {
+            aimOn = false;
+            shotPending = false;
+            feeder.cancelQueued();
+            intakeMode = 0;
+            transferOn = false;
+            note = "STOPPED everything. A turns auto-aim back on.";
+        }
+        if (gamepad2.x && !prev2.x) {
+            hiveTracker.resetEstimate();
+            note = "Target forgotten -- looking again";
+        }
+        if (gamepad2.y && !prev2.y) {
+            aim.setLeadEnabled(!aim.isLeadEnabled());
+            note = aim.isLeadEnabled() ? "Lead ON (match setting)" : "Lead OFF (aims straight at it)";
+        }
+        if (gamepad2.back && !prev2.back) {
+            tablePage = !tablePage;
+            note = tablePage ? "RPM TABLE page" : "Normal page";
+        }
+        if (gamepad2.left_stick_button && !prev2.left_stick_button) {
+            RobotConstants.Feed.WAIT_FOR_RECOVERY = !RobotConstants.Feed.WAIT_FOR_RECOVERY;
+            note = RobotConstants.Feed.WAIT_FOR_RECOVERY
+                    ? "ACCURATE burst: each ball waits for full speed"
+                    : "FAST burst: all balls non-stop";
+        }
+        if (gamepad2.right_bumper && !prev2.right_bumper) transferOn = !transferOn;
+
+        // ---- D-pad ----
+        if (gamepad2.dpad_up && !prev2.dpad_up)
+            ShotTable.setTrimRpm(ShotTable.getTrimRpm() + RPM_TRIM_STEP);
+        if (gamepad2.dpad_down && !prev2.dpad_down)
+            ShotTable.setTrimRpm(ShotTable.getTrimRpm() - RPM_TRIM_STEP);
+        boolean leftP = gamepad2.dpad_left && !prev2.dpad_left;
+        boolean rightP = gamepad2.dpad_right && !prev2.dpad_right;
+        if (!tablePage) {
+            if (leftP)  aimTrimDeg += AIM_TRIM_STEP_DEG;
+            if (rightP) aimTrimDeg -= AIM_TRIM_STEP_DEG;
+            aim.setAimTrimRad(Math.toRadians(aimTrimDeg));
+        } else {
+            Ballistics.Solution s = aim.getSolution();
+            if (rightP) saveTablePoint(s);
+            if (leftP) {
+                note = ShotTable.removeNearest(s.tableDistanceIn)
+                        ? "Deleted the point nearest " + Math.round(s.tableDistanceIn) + " in"
+                        : "Table is already empty";
+            }
+        }
+
+        double stick = gamepad2.right_stick_x;
+        aim.setManualTurretPower(Math.abs(stick) > 0.15 ? -stick * MANUAL_TURRET_POWER : 0);
+    }
+
+    private void saveTablePoint(Ballistics.Solution s) {
+        if (!hiveTracker.hasTarget() || s.tableDistanceIn <= 0) {
+            note = "Can't save: the HIVE is not seen";
+        } else if (odometry.getSpeed() > 3) {
+            note = "Can't save while moving -- stand still";
+        } else if (s.flywheelRpm > RobotConstants.Shoot.MAX_FLYWHEEL_RPM) {
+            note = "Can't save: over the max RPM -- move closer";
+        } else {
+            ShotTable.add(s.tableDistanceIn, s.flywheelRpm);
+            ShotTable.setTrimRpm(0);
+            gamepad2.rumble(300);
+            note = String.format("SAVED %.0f in = %.0f rpm (%d points)",
+                    s.tableDistanceIn, s.flywheelRpm, ShotTable.size());
+        }
+    }
+
+    /** RT tap = shoot all when READY. LT held while tapping RT = shoot NOW. */
+    private void fire() {
+        if (click(gamepad2.right_trigger, rt2)) {
+            if (!aimOn) {
+                note = "Auto-aim is OFF. Press A first.";
+            } else if (shotPending || feeder.isVolleyActive()) {
+                shotPending = false;
+                feeder.cancelQueued();
+                note = "Shot cancelled.";
+            } else if (gamepad2.left_trigger > 0.5) {
+                feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS, false);
+                note = "FORCED shot (aim check skipped)";
+            } else {
+                shotPending = true;
+                note = "";
+            }
+        }
+        if (shotPending && aim.isReadyToFire()) {
+            shotPending = false;
+            feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS);
+        }
+
+        boolean ready = aim.isReadyToFire();
+        if (ready && !wasReady) gamepad2.rumble(200);
+        wasReady = ready;
+
+        boolean volley = feeder.isVolleyActive();
+        if (!volley && wasVolley) gamepad1.rumbleBlips(2);   // driver: "empty, go collect"
+        wasVolley = volley;
+    }
+
+    /**
+     * Intake + transfer from the toggles. A volley owns both while it shoots (the Feeder ignores
+     * these calls then). While a shot is waiting for READY the transfer holds still, so no ball
+     * is pushed into the wheel early.
+     */
+    private void mechanisms() {
+        double intakePower = intakeMode * Intake.MAIN_POWER;
+
+        // The rule: intake running -> transfer only at the slow percentage.
+        double transferMag = intakeMode != 0
+                ? RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER
+                : RobotConstants.Feed.TRANSFER_CLICK_POWER;
+        double transferPower = 0;
+        if (gamepad1.left_bumper || gamepad2.left_bumper) transferPower = -transferMag;
+        else if (transferOn) transferPower = transferMag;
+        if (shotPending || feeder.isVolleyActive()) transferPower = 0;
+
+        feeder.manualIntake(intakePower);
+        feeder.manualTransfer(transferPower);
+    }
+
+    // =============================================================================================
+    // Lights + screen
+    // =============================================================================================
+
+    private void lights() {
+        int state;
+        if (!aimOn) state = 0;
+        else if (feeder.isRapidFiring()) state = 1;
+        else if (aim.isReadyToFire()) state = 2;
+        else if (hiveTracker.hasTarget()) state = 3;
+        else state = 4;
+        if (state == ledState) return;
+        ledState = state;
+        double r, g, b;
+        switch (state) {
+            case 1:  r = 1; g = 0; b = 1; break;   // purple: shooting
+            case 2:  r = 0; g = 1; b = 0; break;   // green: READY
+            case 3:  r = 1; g = 0.6; b = 0; break; // orange: tracking
+            case 4:  r = 1; g = 0; b = 0; break;   // red: no target
+            default: r = 0; g = 0; b = 1; break;   // blue: aim off
+        }
+        gamepad2.setLedColor(r, g, b, Gamepad.LED_DURATION_CONTINUOUS);
+    }
+
+    private void screen() {
+        Ballistics.Solution s = aim.getSolution();
+
+        String status;
+        if (!aimOn)                      status = "AUTO-AIM OFF  -> GP2 A";
+        else if (feeder.isRapidFiring()) status = feeder.getWaitReason().isEmpty()
+                ? String.format(">>>  SHOOTING  ball %d  <<<", feeder.getVolleyBalls() + 1)
+                : String.format(">>>  SHOOTING  ball %d waits for %s", feeder.getVolleyBalls() + 1,
+                        feeder.getWaitReason());
+        else if (aim.isFlipping())       status = "TURRET FLIPPING round to the other side...";
+        else if (aim.isReadyToFire())    status = shotPending ? "FIRING..." : "#####  READY -> RT  #####";
+        else if (shotPending)            status = "RT pressed, waiting: " + aim.getReadinessText();
+        else if (aim.isTurretManual())   status = "TURRET BY HAND (let go of the stick)";
+        else                             status = aim.getReadinessText();
+        telemetry.addLine(status);
+
+        if (hiveTracker.hasTarget()) {
+            telemetry.addData("HIVE    ", "%s %.0f in  %s", hiveTracker.getLastClusterName(),
+                    hiveTracker.getLastRange(), hiveTracker.isSightingLive() ? "LIVE" : "remembered");
+        } else {
+            telemetry.addData("HIVE    ", aim.isFlipping() ? "flipping to the far side"
+                    : aim.isSearchingFull() ? "searching: full sweep, limit to limit"
+                    : aim.isSearching() ? "searching near the last spot" : "NOT SEEN");
+        }
+        if (s.valid) {
+            telemetry.addData("SHOT    ", "%3.0f in -> %4.0f rpm | wheel %4.0f",
+                    s.tableDistanceIn, s.flywheelRpm, shooter.getCurrentRpm());
+        } else {
+            telemetry.addData("SHOT    ", "%s | wheel %4.0f",
+                    aimOn ? s.failReason : "-", shooter.getCurrentRpm());
+        }
+        double lead = s.valid ? Math.toDegrees(s.leadAngleRad) : 0;
+        telemetry.addData("MOVING  ", "%4.1f in/s lead %+4.1f deg [Y %s]",
+                odometry.getSpeed(), lead, aim.isLeadEnabled() ? "ON" : "OFF");
+        telemetry.addData("TRIMS   ", "aim %+.1f | rpm %+.0f | %s burst (L-stick click)",
+                aimTrimDeg, ShotTable.getTrimRpm(),
+                RobotConstants.Feed.WAIT_FOR_RECOVERY ? "ACCURATE" : "FAST");
+        if (tablePage) {
+            telemetry.addLine("--- RPM TABLE (Back = close) ---");
+            telemetry.addData("Here ", "%.0f in -> %.0f rpm (trim %+.0f)",
+                    s.tableDistanceIn, s.flywheelRpm, ShotTable.getTrimRpm());
+            telemetry.addData("TABLE", ShotTable.describe());
+            telemetry.addLine("Stand still, RT, UP if short / DOWN if long,");
+            telemetry.addLine("goes in -> RIGHT = SAVE.  LEFT = delete nearest.");
+        }
+        telemetry.addData("TURRET  ", "%+6.1f deg  %s", turret.getAngleDeg(),
+                turret.isVisionFresh() ? "camera" : "estimate");
+        telemetry.addData("LAST    ", feeder.getLastBurstEnd());
+        telemetry.addLine();
+
+        String transferText = !transferOn && !gamepad1.left_bumper && !gamepad2.left_bumper ? "off"
+                : String.format("%s %.0f%%", (gamepad1.left_bumper || gamepad2.left_bumper) ? "BACK" : "ON",
+                        100 * (intakeMode != 0 ? RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER
+                                               : RobotConstants.Feed.TRANSFER_CLICK_POWER));
+        telemetry.addData("INTAKE  ", "%s | transfer %s",
+                feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
+                transferText);
+        telemetry.addData("DRIVE   ", "%s | %s",
+                fieldCentric ? "FIELD-centric" : "robot-centric",
+                slowMode ? String.format("SLOW %.0f%%", 100 * RobotConstants.Drive.SLOW_MODE_SCALE)
+                         : String.format("full (slow = %.0f%%)", 100 * RobotConstants.Drive.SLOW_MODE_SCALE));
+        String fault = shooter.getFaultText();
+        if (fault != null) telemetry.addLine("!! " + fault);
+        if (!note.isEmpty()) telemetry.addLine(">> " + note);
+        telemetry.addData("SYSTEM  ", "loop %2.0f ms (worst %2.0f) | cam %2.0f fps | %.1f V",
+                loopMs, loopMaxMs, hiveTracker.getVisionPortal().getFps(), shooter.getBatteryVolts());
+        telemetry.update();
+    }
+
+    @Override
+    public void stop() {
+        drive.stop();
+        feeder.cancelQueued();
+        feeder.manualTransfer(0);
+        feeder.manualIntake(0);
+        aim.setAimingEnabled(false);
+        turret.stop();
+        shooter.stop();
+        hiveTracker.close();
+    }
 }

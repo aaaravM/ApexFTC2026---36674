@@ -108,6 +108,7 @@ public class AimController {
             shooter.idle();
             solution = new Ballistics.Solution();
             solution.failReason = "auto-aim off";
+            flipping = false;
             return;
         }
 
@@ -145,27 +146,27 @@ public class AimController {
                 // The operator is steering by hand: search from wherever they leave it.
                 searchCentreRad = turret.getAngleRad();
                 searching = false;
+                flipping = false;
+            } else if (flipping) {
+                // Mid-flip and the HIVE estimate has expired: keep going to the far side anyway.
+                // (The old code gave up here and started a small search back at the limit.)
+                runFlip(Double.NaN);
+                searching = false;
             } else if (searchEnabled) {
                 // As the team's working TurretAutoAim did it: hold still through a short dropout,
                 // then sweep at a steady, camera-friendly speed, first toward the side the HIVE
                 // was last seen on. A fast sweep smears the tags and the camera never catches them.
-                if (lostSinceNano == 0) lostSinceNano = System.nanoTime();
+                if (lostSinceNano == 0) {
+                    lostSinceNano = System.nanoTime();
+                    searchFull = false;
+                    searchReversals = 0;
+                }
                 double lostSec = (System.nanoTime() - lostSinceNano) / 1e9;
                 if (lostSec < RobotConstants.Turret.SCAN_DELAY_SEC) {
                     turret.setTargetAngleRad(turret.getAngleRad());   // hold still
                     searching = false;
                 } else {
-                    double here = turret.getAngleRad();
-                    // Sweep edges, kept inside the soft limits so it turns around instead of
-                    // pushing against a stop.
-                    double edge = RobotConstants.Turret.LIMIT_MARGIN_RAD + Math.toRadians(3);
-                    double lo = Math.max(searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD,
-                            RobotConstants.Turret.MIN_ANGLE_RAD + edge);
-                    double hi = Math.min(searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD,
-                            RobotConstants.Turret.MAX_ANGLE_RAD - edge);
-                    if (here >= hi) searchDir = -1;
-                    if (here <= lo) searchDir = +1;
-                    turret.commandScanRate(searchDir * RobotConstants.Turret.SCAN_RATE_RAD_S);
+                    search();
                     searching = true;
                 }
             }
@@ -290,8 +291,112 @@ public class AimController {
                     RobotConstants.Turret.VISION_CORRECT_ALPHA);
         }
 
+        // ---- FLIP: the HIVE went past a limit -> spin the other way round to it ------------
+        if (manualTurretPower != 0) {
+            flipping = false;
+        } else {
+            double want = turret.getDesiredAngleRad();
+            if (flipping) {
+                runFlip(want);
+            } else if (want > Turret.softHi() + RobotConstants.Turret.FLIP_TRIGGER_RAD
+                    || want < Turret.softLo() - RobotConstants.Turret.FLIP_TRIGGER_RAD) {
+                startFlip(want);
+            }
+        }
+
         driveTurret();
     }
+
+    // ==============================================================================================
+    // Flip and search
+    // ==============================================================================================
+
+    private boolean flipping;
+    private int flipDir;
+    private double flipGoalRad;
+    private boolean searchFull;
+    private int searchReversals;
+
+    /**
+     * The target is past a limit: go the OTHER way round. Turret travel is more than a full turn,
+     * so the same direction always exists on the far side; aim for it.
+     */
+    private void startFlip(double wantRad) {
+        flipDir = wantRad > Turret.softHi() ? -1 : +1;
+        double goal = turret.repInsideToward(wantRad, flipDir);
+        flipGoalRad = Double.isNaN(goal) ? (flipDir > 0 ? Turret.softHi() : Turret.softLo()) : goal;
+        flipping = true;
+    }
+
+    /**
+     * One loop of a flip. Ends when it arrives, or EARLIER the moment the camera sees our HIVE
+     * somewhere the turret can reach from where it is (it found the tag on the way: lock on).
+     *
+     * @param wantRad where the target is, robot frame (NaN = not known right now)
+     */
+    private void runFlip(double wantRad) {
+        double here = turret.getAngleRad();
+        if (!Double.isNaN(wantRad)) {
+            boolean reachableHere = wantRad >= Turret.softLo() && wantRad <= Turret.softHi()
+                    && Math.abs(wantRad - here) < Math.toRadians(60);
+            if (turret.isVisionFresh() && reachableHere) {
+                flipping = false;           // found it on the way: normal tracking takes over
+                return;
+            }
+            double g = turret.repInsideToward(wantRad, flipDir);
+            if (!Double.isNaN(g)) flipGoalRad = g;   // the robot may still be turning
+        }
+        double left = flipGoalRad - here;
+        if (Math.signum(left) != flipDir || Math.abs(left) < RobotConstants.Turret.FLIP_DONE_RAD) {
+            flipping = false;               // arrived
+            searchCentreRad = here;
+            return;
+        }
+        turret.commandScanRate(flipDir * RobotConstants.Turret.FLIP_RATE_RAD_S,
+                RobotConstants.Turret.FLIP_MAX_POWER);
+    }
+
+    /**
+     * Search for the HIVE. First a short sweep around where it was last seen. If that finds
+     * nothing -- or the sweep hits a limit -- sweep the WHOLE travel, limit to limit: at each
+     * limit turn round and go all the way to the other one. Any sighting ends the search.
+     */
+    private void search() {
+        double here = turret.getAngleRad();
+        double limLo = Turret.softLo() + Math.toRadians(3);
+        double limHi = Turret.softHi() - Math.toRadians(3);
+        double lo, hi, rate, cap;
+        if (searchFull) {
+            lo = limLo;
+            hi = limHi;
+            rate = RobotConstants.Turret.FULL_SCAN_RATE_RAD_S;
+            cap = RobotConstants.Turret.FLIP_MAX_POWER;
+        } else {
+            lo = Math.max(searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD, limLo);
+            hi = Math.min(searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD, limHi);
+            rate = RobotConstants.Turret.SCAN_RATE_RAD_S;
+            cap = RobotConstants.Turret.MAX_POWER;
+        }
+        if (here >= hi && searchDir > 0) {
+            searchDir = -1;
+            edgeReached(hi >= limHi - 1e-6);
+        } else if (here <= lo && searchDir < 0) {
+            searchDir = +1;
+            edgeReached(lo <= limLo + 1e-6);
+        }
+        turret.commandScanRate(searchDir * rate, cap);
+    }
+
+    private void edgeReached(boolean atLimit) {
+        searchReversals++;
+        if (atLimit || searchReversals >= 2) searchFull = true;   // go limit to limit from now on
+    }
+
+    /** True while spinning the long way round to the far side. */
+    public boolean isFlipping() { return flipping; }
+
+    /** True once the search has widened to full limit-to-limit sweeps. */
+    public boolean isSearchingFull() { return searching && searchFull; }
 
     /** Automatic turret control, unless the operator is steering it by hand. */
     private void driveTurret() {
@@ -331,6 +436,7 @@ public class AimController {
     /** All five gates. Feed a ball only when this is true. */
     public boolean isReadyToFire() {
         return aimingEnabled
+                && !flipping
                 && assumedBall.canFire()
                 && solution.valid
                 && turret.isOnTarget()
@@ -344,12 +450,14 @@ public class AimController {
      * swerves mid-volley the next ball waits for the turret instead of flying off.
      */
     public boolean isAimedForShot() {
-        return aimingEnabled && hiveTracker.hasTarget() && solution.valid && turret.isOnTarget();
+        return aimingEnabled && !flipping && hiveTracker.hasTarget() && solution.valid
+                && turret.isOnTarget();
     }
 
     /** One short line explaining what is blocking the shot, for the driver's telemetry. */
     public String getReadinessText() {
         if (!aimingEnabled) return "AIM OFF";
+        if (flipping) return "TURRET FLIPPING round to the other side";
         // An unidentified ball has no valid RPM, so firing it is a guaranteed miss that will get
         // blamed on the ballistics rather than on the color sensor.
         if (!assumedBall.canFire()) return "BALL NOT IDENTIFIED -- will not fire";

@@ -129,6 +129,18 @@ public class HiveTracker {
      *
      * <p>Call it once, after the portal is streaming. Blocks briefly.
      */
+    /**
+     * Stop drawing the camera preview (the AprilTag still runs). The FTC docs list this as the
+     * first way to free Control Hub CPU: the preview re-draws every 1280x720 frame with tag
+     * outlines, which competes with the OpMode loop. Call at START of a match OpMode; the preview
+     * (and the Driver Station camera stream) still works during INIT for checking the camera.
+     */
+    public void pauseLiveView() {
+        if (visionPortal != null) {
+            try { visionPortal.stopLiveView(); } catch (RuntimeException ignored) { }
+        }
+    }
+
     public void setManualExposure() {
         if (visionPortal == null) return;
 
