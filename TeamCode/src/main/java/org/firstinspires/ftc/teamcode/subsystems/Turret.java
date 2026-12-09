@@ -84,6 +84,10 @@ public class Turret {
     private long visionErrorNano;
 
     private double lastAppliedPower;
+    /** Inside the stop zone (hysteresis). */
+    private boolean holding;
+    /** One-shot sweep rate for the next update(), NaN = aim normally. */
+    private double scanRateCmd = Double.NaN;
     private double lastRateRadPerSec;
     private long lastNano;
     private boolean pwmEnabled = true;
@@ -334,9 +338,29 @@ public class Turret {
         // No integral term: with no position feedback an integrator accumulates against a
         // fabricated error, and against a hard stop it winds up with nothing to unwind it. No
         // derivative on the vision path either -- see the note in update's companion below.
-        double rate = 0;
-        if (Math.abs(error) > RobotConstants.Turret.TOLERANCE_RAD) {
-            rate = RobotConstants.Turret.KP_RATE * error;
+        //
+        // HYSTERESIS (from the team's working TurretAutoAim): stop once inside TOLERANCE, and do
+        // not move again until the error passes RESUME. A single threshold makes the turret
+        // chatter on it -- every camera frame's noise flips it between "move" and "stop".
+        double rate;
+        if (!Double.isNaN(scanRateCmd)) {
+            // Searching: a steady sweep speed, slow enough for the camera to catch the tags.
+            holding = false;
+            rate = scanRateCmd;
+            scanRateCmd = Double.NaN;
+        } else {
+            double absErr = Math.abs(error);
+            if (holding && absErr < RobotConstants.Turret.RESUME_RAD) {
+                rate = 0;
+            } else if (absErr <= RobotConstants.Turret.TOLERANCE_RAD) {
+                holding = true;
+                rate = 0;
+            } else {
+                holding = false;
+                rate = Range.clip(RobotConstants.Turret.KP_RATE * error,
+                        -RobotConstants.Turret.AIM_MAX_RATE_RAD_S,
+                        RobotConstants.Turret.AIM_MAX_RATE_RAD_S);
+            }
         }
 
         // ---- Cancel chassis rotation, exactly ----------------------------------------------
@@ -369,6 +393,14 @@ public class Turret {
 
         power = Range.clip(power, -RobotConstants.Turret.MAX_POWER,
                 RobotConstants.Turret.MAX_POWER);
+
+        // RAMP (from the team's working TurretAutoAim): speeding up or reversing is limited per
+        // loop so it never jerks; slowing down and stopping are always instant.
+        if (power != 0 && (Math.abs(power) > Math.abs(lastAppliedPower)
+                || Math.signum(power) != Math.signum(lastAppliedPower))) {
+            double r = RobotConstants.Turret.RAMP_PER_LOOP;
+            power = Range.clip(power, lastAppliedPower - r, lastAppliedPower + r);
+        }
 
         cr1.setPower(power);
         cr2.setPower(power);
@@ -453,9 +485,17 @@ public class Turret {
     // State
     // ==============================================================================================
 
+    /** On target: inside the stop zone (and, while parked there, until it drifts past RESUME). */
     public boolean isOnTarget() {
-        return Math.abs(activeErrorRad()) < RobotConstants.Turret.TOLERANCE_RAD;
+        double e = Math.abs(activeErrorRad());
+        return holding ? e < RobotConstants.Turret.RESUME_RAD : e < RobotConstants.Turret.TOLERANCE_RAD;
     }
+
+    /**
+     * Sweep at this rate (rad/s, + = left) on the NEXT update() instead of aiming. Used while
+     * searching for the HIVE. Soft limits, ramp and the chassis-rotation feedforward still apply.
+     */
+    public void commandScanRate(double rateRadPerSec) { scanRateCmd = rateRadPerSec; }
 
     public double getErrorDeg() { return Math.toDegrees(activeErrorRad()); }
 

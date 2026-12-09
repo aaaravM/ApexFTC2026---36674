@@ -639,9 +639,14 @@ public final class RobotConstants {
          * <p>2026-12-07: servo 2 was set true, and on the robot the two servos turned opposite ways
          * and the turret did not move at all, so servo 2 is no longer reversed. If the turret now
          * turns but LEFT and RIGHT are swapped, flip BOTH flags; if it fights again, flip back.
+         *
+         * <p>2026-12-08: LEFT and RIGHT were swapped -- T18 auto-aim ran AWAY from the tags and
+         * then swept back and forth searching. The team's working TurretAutoAim had found the
+         * same thing on Dec 5 ("with false/false, + power turned the turret RIGHT") and fixed it
+         * with BOTH true. So both are true: + power = LEFT (counter-clockwise from above).
          */
-        public static final boolean REVERSE_SERVO_1 = false;
-        public static final boolean REVERSE_SERVO_2 = false;
+        public static final boolean REVERSE_SERVO_1 = true;
+        public static final boolean REVERSE_SERVO_2 = true;
 
         // ---- Control -------------------------------------------------------------------------
 
@@ -675,8 +680,29 @@ public final class RobotConstants {
          *
          * <p>Not final: T18 changes it live (GP2 Back = turret tune page). The live value is lost
          * when the app restarts -- write the number you like here.
+         *
+         * <p>2026-12-08: 2.5, the AIM_KV of the team's working TurretAutoAim (same units: deg/s
+         * per deg). 8 was ~3x too snappy for an 18 fps camera and wobbled.
          */
-        public static double KP_RATE = 8.0;
+        public static double KP_RATE = 2.5;
+
+        /** Fastest the turret is asked to turn while AIMING (deg/s 90, as in TurretAutoAim). */
+        public static final double AIM_MAX_RATE_RAD_S = Math.toRadians(90);
+
+        /**
+         * Hysteresis: the turret stops once within {@link #TOLERANCE_RAD} and only moves again past
+         * this. Kills twitching on camera noise. 3 deg, as TurretAutoAim's angle hold used.
+         */
+        public static final double RESUME_RAD = Math.toRadians(3.0);
+
+        /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
+        public static final double RAMP_PER_LOOP = 0.08;
+
+        /** Sweep speed while searching for the HIVE: slow enough that the camera catches it. */
+        public static final double SCAN_RATE_RAD_S = Math.toRadians(45);
+
+        /** After losing the HIVE, hold still this long before sweeping (ignores short dropouts). */
+        public static final double SCAN_DELAY_SEC = 0.4;
 
         /**
          * Smallest power that makes the turret actually move -- the static-friction floor.

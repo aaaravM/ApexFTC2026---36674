@@ -57,6 +57,7 @@ public class AimController {
     private boolean searching;
     private int searchDir = 1;
     private double searchCentreRad;
+    private long lostSinceNano;
 
     /** Shoot-on-the-move lead on/off. Off = aim straight at the target even while driving. */
     private boolean leadEnabled = true;
@@ -145,21 +146,34 @@ public class AimController {
                 searchCentreRad = turret.getAngleRad();
                 searching = false;
             } else if (searchEnabled) {
-                double here = turret.getAngleRad();
-                double lo = searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD;
-                double hi = searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD;
-                if (here >= hi - RobotConstants.Turret.TOLERANCE_RAD) searchDir = -1;
-                if (here <= lo + RobotConstants.Turret.TOLERANCE_RAD) searchDir = +1;
-                turret.setTargetAngleRad(searchDir > 0 ? hi : lo);
-                searching = true;
+                // As the team's working TurretAutoAim did it: hold still through a short dropout,
+                // then sweep at a steady, camera-friendly speed, first toward the side the HIVE
+                // was last seen on. A fast sweep smears the tags and the camera never catches them.
+                if (lostSinceNano == 0) lostSinceNano = System.nanoTime();
+                double lostSec = (System.nanoTime() - lostSinceNano) / 1e9;
+                if (lostSec < RobotConstants.Turret.SCAN_DELAY_SEC) {
+                    turret.setTargetAngleRad(turret.getAngleRad());   // hold still
+                    searching = false;
+                } else {
+                    double here = turret.getAngleRad();
+                    double lo = searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD;
+                    double hi = searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD;
+                    if (here >= hi) searchDir = -1;
+                    if (here <= lo) searchDir = +1;
+                    turret.commandScanRate(searchDir * RobotConstants.Turret.SCAN_RATE_RAD_S);
+                    searching = true;
+                }
             }
 
             driveTurret();
             return;
         }
         searching = false;
-        // Remember where the target actually was, so a later dropout searches near it.
+        lostSinceNano = 0;
+        // Remember where the target actually was, so a later dropout searches near it, starting
+        // toward the side it was on (+ bearing = left).
         searchCentreRad = turret.getAngleRad();
+        searchDir = hiveTracker.getLastBearingDeg() >= 0 ? 1 : -1;
 
         // Muzzle position in field coordinates. The muzzle is offset from the tracking point, and
         // at typical turret offsets that is a couple of degrees of aim at mid-range -- worth doing.

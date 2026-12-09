@@ -269,8 +269,8 @@ public class T18_AimShootTest extends OpMode {
         } else {
             if (up)   RobotConstants.Turret.MAX_POWER = Math.min(1.0, RobotConstants.Turret.MAX_POWER + 0.05);
             if (down) RobotConstants.Turret.MAX_POWER = Math.max(0.15, RobotConstants.Turret.MAX_POWER - 0.05);
-            if (rightP) RobotConstants.Turret.KP_RATE = Math.min(30, RobotConstants.Turret.KP_RATE + 1.0);
-            if (leftP)  RobotConstants.Turret.KP_RATE = Math.max(1, RobotConstants.Turret.KP_RATE - 1.0);
+            if (rightP) RobotConstants.Turret.KP_RATE = Math.min(10, RobotConstants.Turret.KP_RATE + 0.5);
+            if (leftP)  RobotConstants.Turret.KP_RATE = Math.max(0.5, RobotConstants.Turret.KP_RATE - 0.5);
         }
 
         // ---- Right stick X: steer the turret by hand (lets go = auto-aim takes over) ----
@@ -430,7 +430,7 @@ public class T18_AimShootTest extends OpMode {
         } else {
             telemetry.addLine("--- TURRET TUNE (Back = leave) ---");
             telemetry.addData("Speed  MAX_POWER", "%.2f  (d-pad up/down)", RobotConstants.Turret.MAX_POWER);
-            telemetry.addData("Stiff  KP_RATE  ", "%.0f    (d-pad left/right)", RobotConstants.Turret.KP_RATE);
+            telemetry.addData("Stiff  KP_RATE  ", "%.1f  (d-pad left/right)", RobotConstants.Turret.KP_RATE);
             telemetry.addLine("Wobbles = less KP. Slow to catch up = more MAX_POWER.");
         }
 
