@@ -431,12 +431,12 @@ public final class RobotConstants {
         public static double KS = 0.0;
         public static double KV = 0.000373;
         public static double KP = 0.00030;
-        public static double KI = 0.00030;
+        public static double KI = 0.0;   // 2026-12-09: team wants EXACTLY ApexTeleOp: FF + P only
         public static double I_ZONE_RPM = 100;
         public static double I_MAX_POWER = 0.08;
 
         /** Kept for older tests. The Shooter now uses RPM_FILTER_TAU_SEC instead. */
-        public static final double RPM_FILTER = 0.6;
+        public static double RPM_FILTER = 0.6;   // per loop, exactly as ApexTeleOp (the Shooter uses this)
 
         /**
          * Speed smoothing as a TIME, seconds. The team's "0.6 per loop" was tuned in a short, fast
@@ -625,7 +625,7 @@ public final class RobotConstants {
          * back within RECOVER_MAX_MS (flat battery), it feeds anyway rather than stall.
          * false = the old non-stop feed.
          */
-        public static boolean WAIT_FOR_RECOVERY = true;
+        public static boolean WAIT_FOR_RECOVERY = false;   // 2026-12-09: FAST (non-stop, like Shoot4Auto) is default; L3 toggles
 
         /**
          * TeleOp transfer button power when the INTAKE IS OFF, 0..1. Not final: T20 changes it.
@@ -636,13 +636,13 @@ public final class RobotConstants {
          * Transfer power while the INTAKE IS RUNNING, 0..1 (0.30 = 30%). Keeps balls moving up
          * gently instead of slamming them into the flywheel. Not final: tune it in T20.
          */
-        public static double TRANSFER_WITH_INTAKE_POWER = 0.30;
+        public static double TRANSFER_WITH_INTAKE_POWER = 0.40;   // team picked 40% in T20, 2026-12-09
         public static final double PAUSE_RPM = 80;
         public static final double RESUME_RPM = 40;
         public static final double RECOVER_MAX_MS = 400;
 
         /** Feeding this long with no ball going through = robot empty, volley over. */
-        public static final double NO_BALL_MS = 800;
+        public static final double NO_BALL_MS = 1500;   // 800 ended volleys with balls still inside (team, 2026-12-09)
 
         /**
          * Intake direction for feeding. TRUE since 2026-12-07: in T17 the intake ran away from the
@@ -892,7 +892,7 @@ public final class RobotConstants {
         /** A flip is finished this close to its goal. */
         public static final double FLIP_DONE_RAD = Math.toRadians(8);
         /** Search: speed of the full limit-to-limit sweep once the short arc found nothing. */
-        public static double FULL_SCAN_RATE_RAD_S = Math.toRadians(90);
+        public static double FULL_SCAN_RATE_RAD_S = Math.toRadians(45);   // 90 smeared the tags: never locked
 
         /**
          * Reject a vision-derived turret angle this far from the current estimate. A residual

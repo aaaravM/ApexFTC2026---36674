@@ -18,7 +18,10 @@ import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
 import org.firstinspires.ftc.teamcode.util.Ballistics;
 import org.firstinspires.ftc.teamcode.util.ShotTable;
+import org.firstinspires.ftc.teamcode.vision.BiobuzzTags;
 import org.firstinspires.ftc.teamcode.vision.HiveTracker;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 
 import java.util.List;
 
@@ -154,7 +157,7 @@ public class ApexAimTeleOp extends OpMode {
 
     @Override
     public void start() {
-        hiveTracker.pauseLiveView();   // frees CPU for the loop; tags are still detected
+        // (Live view is NOT paused any more: with it paused the turret swept and never locked.)
         lastLoopNano = System.nanoTime();
         windowStartNano = lastLoopNano;
         fieldForwardRad = odometry.getHeadingRad();
@@ -430,6 +433,7 @@ public class ApexAimTeleOp extends OpMode {
                     : aim.isSearchingFull() ? "searching: full sweep, limit to limit"
                     : aim.isSearching() ? "searching near the last spot" : "NOT SEEN");
         }
+        telemetry.addData("TAGS    ", "%s  [you are %s]", tagsLine(), RobotConstants.alliance);
         if (s.valid) {
             telemetry.addData("SHOT    ", "%3.0f in -> %4.0f rpm | wheel %4.0f",
                     s.tableDistanceIn, s.flywheelRpm, shooter.getCurrentRpm());
@@ -473,6 +477,29 @@ public class ApexAimTeleOp extends OpMode {
         telemetry.addData("SYSTEM  ", "loop %2.0f ms (worst %2.0f) | cam %2.0f fps | %.1f V",
                 loopMs, loopMaxMs, hiveTracker.getVisionPortal().getFps(), shooter.getBatteryVolts());
         telemetry.update();
+    }
+
+    /** Every tag group the camera sees and why it is or is not used (same as T18). */
+    private String tagsLine() {
+        StringBuilder sb = new StringBuilder();
+        int singles = 0;
+        for (AprilTagDetection d : hiveTracker.getRawDetections()) {
+            if (!(d instanceof AprilTagClusterDetection)) { singles++; continue; }
+            AprilTagClusterDetection c = (AprilTagClusterDetection) d;
+            if (c.metadata == null) continue;
+            String why;
+            BiobuzzTags.Cluster known = BiobuzzTags.byShortName(c.metadata.shortName);
+            if (c.ftcPose == null) why = "no pose";
+            else if (c.percentClusterFound < RobotConstants.Hive.MIN_PERCENT_CLUSTER_FOUND) why = "too few tags";
+            else if (known != null && known.alliance != RobotConstants.alliance) why = "WRONG ALLIANCE";
+            else if (c.metadata.shortName.equals(hiveTracker.getLockedClusterName())) why = "AIMING";
+            else if (hiveTracker.getLockedClusterName() != null) why = "ignored";
+            else why = "USED";
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(String.format("%s %d%% %s", c.metadata.shortName, c.percentClusterFound, why));
+        }
+        if (singles > 0) sb.append(sb.length() > 0 ? ", " : "").append(singles).append(" other");
+        return sb.length() == 0 ? "none in view" : sb.toString();
     }
 
     @Override

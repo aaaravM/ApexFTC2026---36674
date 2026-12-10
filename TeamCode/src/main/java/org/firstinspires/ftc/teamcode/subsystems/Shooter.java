@@ -156,14 +156,12 @@ public class Shooter {
         long now = System.nanoTime();
         rawRpm = readRpm(primary);
 
-        // Smoothing by TIME, not per loop: the same lag whether the loop takes 10 ms or 40 ms.
-        // (The team's 0.6-per-loop was tuned in a fast loop; on the full robot it lagged ~3x
-        // more, so the controller reacted late and overshot.)
+        // EXACTLY the team's ApexTeleOp (2026-12-09, at the team's request): smoothing 0.6 PER
+        // LOOP, filteredRPM = FILTER * filteredRPM + (1 - FILTER) * rawRPM.
         double dt = lastSampleNano < 0 ? 0.02 : (now - lastSampleNano) / 1e9;
         if (dt <= 0) dt = 0.001;
         if (dt > 0.25) dt = 0.25;
-        double tau = RobotConstants.Shoot.RPM_FILTER_TAU_SEC;
-        double a = tau <= 0 ? 0 : Math.exp(-dt / tau);
+        double a = RobotConstants.Shoot.RPM_FILTER;
         filteredRpm = a * filteredRpm + (1 - a) * rawRpm;
         lastSampleNano = now;
 
@@ -225,11 +223,11 @@ public class Shooter {
     /** Battery volts, read at most every 100 ms (each read is a trip over the Hub's bus). */
     private double batteryVolts() {
         long now = System.nanoTime();
-        if (battery != null && (lastVoltNano < 0 || now - lastVoltNano > 50_000_000L)) {
+        // Read every time, unsmoothed, exactly as the team's ApexTeleOp does (battery.getVoltage()
+        // in the power formula every loop). Only a junk reading (< 6 V) is ignored.
+        if (battery != null) {
             double v = battery.getVoltage();
-            // Ignore a junk reading rather than divide by it; smooth lightly so one noisy sample
-            // does not kick the power, but a real sag (a volley, the drive) is followed in ~0.1 s.
-            if (v > 6) volts = lastVoltNano < 0 ? v : 0.5 * volts + 0.5 * v;
+            if (v > 6) volts = v;
             lastVoltNano = now;
         }
         return volts;

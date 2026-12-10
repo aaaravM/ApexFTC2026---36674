@@ -27,15 +27,15 @@ import java.util.List;
  *   A              flywheel on/off              D-pad up/down   target RPM +/- 50
  *   D-pad L/R      pick a setting               Y / X           setting up / down
  *   RT (hold)      feed balls non-stop           RB              shoot all (one click volley)
- *   B              clear the I term              Back            reset settings to the team's
+ *   B              clear the I term              Share           reset to ApexTeleOp values
  * </pre>
  * Nothing is saved: write the numbers shown at the bottom into RobotConstants.Shoot.
  */
 @TeleOp(name = "T19 Flywheel PIDF Test", group = "Test")
 public class T19_FlywheelPIDFTest extends OpMode {
 
-    private static final String[] NAMES = {"KV", "KP", "KI", "KS", "FILTER s", "BOOST"};
-    private static final double[] STEPS = {0.000005, 0.00005, 0.00005, 0.01, 0.01, 0};
+    private static final String[] NAMES = {"KV", "KP", "KI", "KS", "FILTER", "BOOST"};
+    private static final double[] STEPS = {0.000005, 0.00005, 0.00005, 0.01, 0.05, 0};
 
     private List<LynxModule> hubs;
     private Shooter shooter;
@@ -116,9 +116,9 @@ public class T19_FlywheelPIDFTest extends OpMode {
         if (gamepad1.back && !prev.back) {
             RobotConstants.Shoot.KV = 0.000373;
             RobotConstants.Shoot.KP = 0.00030;
-            RobotConstants.Shoot.KI = 0.00030;
+            RobotConstants.Shoot.KI = 0.0;
             RobotConstants.Shoot.KS = 0.0;
-            RobotConstants.Shoot.RPM_FILTER_TAU_SEC = 0.04;
+            RobotConstants.Shoot.RPM_FILTER = 0.6;
             RobotConstants.Shoot.RECOVERY_BOOST = false;
             shooter.resetIntegral();
         }
@@ -131,8 +131,8 @@ public class T19_FlywheelPIDFTest extends OpMode {
             case 2: RobotConstants.Shoot.KI = Math.max(0, RobotConstants.Shoot.KI + dir * STEPS[2]);
                     shooter.resetIntegral(); break;
             case 3: RobotConstants.Shoot.KS = Math.max(0, RobotConstants.Shoot.KS + dir * STEPS[3]); break;
-            case 4: RobotConstants.Shoot.RPM_FILTER_TAU_SEC =
-                    Math.max(0, RobotConstants.Shoot.RPM_FILTER_TAU_SEC + dir * STEPS[4]); break;
+            case 4: RobotConstants.Shoot.RPM_FILTER =
+                    Math.max(0, Math.min(0.95, RobotConstants.Shoot.RPM_FILTER + dir * STEPS[4])); break;
             default: RobotConstants.Shoot.RECOVERY_BOOST = !RobotConstants.Shoot.RECOVERY_BOOST; break;
         }
     }
@@ -214,7 +214,7 @@ public class T19_FlywheelPIDFTest extends OpMode {
                 String.format("%.5f", RobotConstants.Shoot.KP),
                 String.format("%.5f", RobotConstants.Shoot.KI),
                 String.format("%.3f", RobotConstants.Shoot.KS),
-                String.format("%.3f", RobotConstants.Shoot.RPM_FILTER_TAU_SEC),
+                String.format("%.2f", RobotConstants.Shoot.RPM_FILTER),
                 RobotConstants.Shoot.RECOVERY_BOOST ? "ON" : "off"};
         for (int i = 0; i < NAMES.length; i++) {
             telemetry.addLine(String.format("%s %-9s %s", i == sel ? ">>" : "  ", NAMES[i], vals[i]));

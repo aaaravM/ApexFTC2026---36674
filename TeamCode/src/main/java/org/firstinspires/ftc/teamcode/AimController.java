@@ -370,7 +370,7 @@ public class AimController {
             lo = limLo;
             hi = limHi;
             rate = RobotConstants.Turret.FULL_SCAN_RATE_RAD_S;
-            cap = RobotConstants.Turret.FLIP_MAX_POWER;
+            cap = RobotConstants.Turret.MAX_POWER;
         } else {
             lo = Math.max(searchCentreRad - RobotConstants.Turret.SEARCH_ARC_RAD, limLo);
             hi = Math.min(searchCentreRad + RobotConstants.Turret.SEARCH_ARC_RAD, limHi);
