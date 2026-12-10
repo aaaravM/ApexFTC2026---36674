@@ -788,7 +788,7 @@ public final class RobotConstants {
          * Hysteresis: the turret stops once within {@link #TOLERANCE_RAD} and only moves again past
          * this. Kills twitching on camera noise. 3 deg, as TurretAutoAim's angle hold used.
          */
-        public static final double RESUME_RAD = Math.toRadians(3.0);
+        public static double RESUME_RAD = Math.toRadians(3.0);   // not final: T23 tunes it
 
         /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
         public static final double RAMP_PER_LOOP = 0.08;
@@ -827,7 +827,7 @@ public final class RobotConstants {
         public static final double MIN_RATE_RAD_S = Math.toRadians(2.0);
 
         /** Considered "on target" within this angular error, and the P term's deadzone. */
-        public static final double TOLERANCE_RAD = Math.toRadians(1.5);
+        public static double TOLERANCE_RAD = Math.toRadians(1.5);   // not final: T23 tunes it
 
         /**
          * Output clamp. <b>0.3 is the bring-up value and it is deliberate</b> -- the accepted
@@ -839,6 +839,15 @@ public final class RobotConstants {
          * when the app restarts -- write the number you like here.
          */
         public static double MAX_POWER = 0.3;
+
+        /**
+         * AIM OFFSET by distance, measured with T23: {camera-to-tags inches, degrees}. + = aim more
+         * LEFT. Fixes a shooter that does not point exactly where the camera points (the muzzle
+         * sits beside the lens, the ball curves, the mount is a bit twisted). Between points it is a
+         * straight line; past the ends it stays at the end value, so ONE point = the same offset
+         * everywhere. Empty = no offset. T23 prints the line to paste here.
+         */
+        public static double[][] AIM_OFFSET_TABLE = {};
 
         // ---- Vision as the position sensor ---------------------------------------------------
 

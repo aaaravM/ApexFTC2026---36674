@@ -5,6 +5,7 @@ import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
+import org.firstinspires.ftc.teamcode.util.AimOffsetTable;
 import org.firstinspires.ftc.teamcode.util.Ballistics;
 import org.firstinspires.ftc.teamcode.vision.HiveTracker;
 
@@ -217,6 +218,11 @@ public class AimController {
         //
         // solve() leaves fieldAzimuthRad and leadAngleRad at 0 on its early returns, so an invalid
         // solution falls back to the straight bearing rather than trusting those fields.
+        // Measured aim offset for this distance (T23) plus the gunner's live trim.
+        double dist = solution.tableDistanceIn > 0 ? solution.tableDistanceIn : hiveTracker.getLastRange();
+        offsetRad = AimOffsetTable.radAt(dist);
+        double trim = aimTrimRad + offsetRad;
+
         double aimAzimuth, aimLead;
         if (solution.valid) {
             aimAzimuth = solution.fieldAzimuthRad;
@@ -229,7 +235,7 @@ public class AimController {
             // Hold the last good speed so we are ready the moment we are back in range.
             shooter.setTargetRpm(shooter.getTargetRpm());
         }
-        turret.setTargetFieldAngleRad(aimAzimuth + aimTrimRad, heading);
+        turret.setTargetFieldAngleRad(aimAzimuth + trim, heading);
 
         // ---- Vision closes the turret loop, and also measures the turret -------------------
         //
@@ -250,7 +256,7 @@ public class AimController {
             // we must shoot at. It is zero on a stationary robot, which is how the autonomous
             // shoots, so verify its sign while driving rather than parked.
             double bearing = Math.toRadians(hiveTracker.getLastBearingDeg());
-            turret.setVisionError(bearing + aimLead + aimTrimRad, hiveTracker.getLastFrameNano());
+            turret.setVisionError(bearing + aimLead + trim, hiveTracker.getLastFrameNano());
 
             // And run the relation backwards to measure the turret itself: the target's bearing
             // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed
@@ -429,6 +435,11 @@ public class AimController {
     public void setAimTrimRad(double trimRad) { aimTrimRad = trimRad; }
 
     public double getAimTrimRad() { return aimTrimRad; }
+
+    private double offsetRad;
+
+    /** The table offset (AimOffsetTable) used this loop, degrees. Not including the live trim. */
+    public double getTableOffsetDeg() { return Math.toDegrees(offsetRad); }
 
     /** Flywheel speed to hold before the HIVE has been seen. 0 = stay stopped until then. */
     public void setPreSpinRpm(double rpm) { preSpinRpm = rpm; }
