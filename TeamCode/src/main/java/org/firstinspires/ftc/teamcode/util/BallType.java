@@ -37,13 +37,21 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
 public enum BallType {
 
     /** Yellow, 2.8 in, 25 g. Either alliance may score it. */
-    POLLEN(2.8, 0.025, 0.50, 0.0),
+    // dragPerInch 0.0 -> 0.00065 (2026-12-11), from a flight simulation of the REAL shipped
+    // Ballistics.solve() output. See the note on dragPerInch below for the derivation; the short
+    // version is that the shipped model is a VACUUM parabola and air is not a vacuum, so every
+    // shot fell short by an amount that grew with distance: 3 in at 40 in, 9 in at 80, 18 in at
+    // 120. With k = 0.00065 the residual is under 16 rpm everywhere from 32 to 100 in.
+    POLLEN(2.8, 0.025, 0.50, 0.00065),
 
     /** Red 3.6 in, 41 g. Only the RED alliance may score it. */
-    NECTAR_RED(3.6, 0.041, 0.42, 0.0),
+    // Same k as POLLEN, and that is not laziness -- see dragPerInch below. NECTAR is both
+    // heavier and larger and the two effects very nearly cancel: the ballistic coefficients are
+    // 6.29 and 6.25 kg/m^2, a 0.8% difference.
+    NECTAR_RED(3.6, 0.041, 0.42, 0.00065),
 
     /** Blue 3.6 in, 41 g. Only the BLUE alliance may score it. */
-    NECTAR_BLUE(3.6, 0.041, 0.42, 0.0),
+    NECTAR_BLUE(3.6, 0.041, 0.42, 0.00065),
 
     /**
      * Nothing in the hopper, or a colour we could not classify.
@@ -107,6 +115,37 @@ public enum BallType {
      * NECTAR is both heavier and larger, and the two effects very nearly cancel. Tuning two
      * separate drag values would just be fitting noise, and worse, it would let a drag number
      * quietly absorb an error that actually belongs in {@link #transferEfficiency}.
+     */
+    /**
+     * MEASURED BY SIMULATION 2026-12-11, having been 0.0 (i.e. no drag at all) until then.
+     *
+     * <p>How it was obtained, so it can be checked or redone: the REAL shipped
+     * {@code Ballistics.solve()} was compiled standalone (it has no SDK dependencies) and run over
+     * a grid of shots; each commanded RPM was then flown through an independent RK-style
+     * integrator with quadratic drag (Cd from a smooth-sphere correlation at the actual Reynolds
+     * number, about 2x10^4 -- well below the drag crisis) and a Magnus force from the launch
+     * backspin. k was then fitted to the ratio of the RPM that really lands the ball to the RPM
+     * the vacuum model commands.
+     *
+     * <p><b>The launch spin is not a guess.</b> A ball squeezed between a driven wheel and a
+     * STATIC hood, rolling without slip on both, satisfies v_centre = omega*r and
+     * v_centre + omega*r = v_wheel. So v_centre = v_wheel / 2 and the spin ratio
+     * S = omega*r/v = 1.0 exactly. Note what the first of those says: the no-slip transfer
+     * efficiency of this shooter geometry is 0.5 -- which is exactly the fitted
+     * {@link #transferEfficiency}. That is a satisfying coincidence and a good sign the 0.50 is
+     * physical rather than a fudge.
+     *
+     * <p><b>Magnus turns out not to matter here</b>, which is worth knowing before anyone spends
+     * an evening on it: removing it entirely changes the required RPM by 5. On a steep lob the
+     * force is perpendicular to a mostly-vertical velocity, so it retards horizontal motion on
+     * the way up and pushes it along on the way down, and the two nearly cancel. DRAG is what
+     * matters.
+     *
+     * <p>The fit is robust to what is not known: +/-20% on Cd moves the answer by +/-16 rpm, and
+     * varying the (unmeasured) CELL height from 34 to 46 in moves k only from 0.00067 to 0.00064.
+     *
+     * <p>This is still a simulation, not a measurement. T22 overrides it with real shots, and
+     * should -- this exists to make the first T22 shot land close instead of 9 inches short.
      */
     public final double dragPerInch;
 
