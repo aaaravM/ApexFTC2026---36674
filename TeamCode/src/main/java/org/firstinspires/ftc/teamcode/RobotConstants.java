@@ -911,7 +911,15 @@ public final class RobotConstants {
         public static double RESUME_RAD = Math.toRadians(2.0);   // not final: T23 tunes it
 
         /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
-        public static final double RAMP_PER_LOOP = 0.08;
+        // 2026-12-11: 0.08 -> 0.15, and the ramp logic itself was rewritten (see Turret.update).
+        //
+        // 0.08 was smaller than KS = 0.129, so the FIRST loop of every turret move commanded a
+        // power that physically cannot move the ring -- a guaranteed wasted loop. Worse, once
+        // MAX_POWER went to 0.85 the ramp became the dominant transient in the whole loop: the
+        // lattice 0.08 0.16 ... 0.80 0.85 is 11 loops (220 ms at 50 Hz) to reach full authority,
+        // and on a REVERSAL it walked down through nine positive steps before crossing zero --
+        // 180 ms, about 6 deg, of driving the WRONG WAY after every direction change.
+        public static final double RAMP_PER_LOOP = 0.15;
 
         /**
          * How far past zero the latency compensation is allowed to carry the aim error.
@@ -928,6 +936,63 @@ public final class RobotConstants {
          * costs nothing when the model is right.
          */
         public static final double MAX_COMP_OVERSHOOT_RAD = Math.toRadians(3.0);
+
+        /**
+         * Low-pass on the chassis heading rate BEFORE it is used as the turret feedforward.
+         *
+         * <p>This is the stutter fix, and it is surgical on purpose. When the turret is on target
+         * the P term is zero (the hysteresis holds it), so the ONLY thing left in the rate command
+         * is {@code -headingVelRad} -- raw Pinpoint heading rate, sampled once a loop, unfiltered.
+         * Its noise floor while driving is a few deg/s, and every time it crosses
+         * {@link #MIN_RATE_RAD_S} the commanded power jumps discontinuously from 0 to 0.148, which
+         * is ABOVE the measured breakaway of {@link #KS}. The turret takes a real step, then stops,
+         * then steps again: a 10-25 Hz twitch, audible and visible. That is the stutter.
+         *
+         * <p>Filtering here rather than widening MIN_RATE_RAD_S is deliberate. Widening the gate
+         * breaks the loop: the gate would have to open above {@code KP_RATE * RESUME_RAD} =
+         * 2.5 * 2 deg = 5 deg/s, and then any error between RESUME_RAD and (gate / KP_RATE) commands
+         * a rate too small to pass -- the turret goes DEAD in that band while isOnTarget() is still
+         * false, so READY never lights. Filtering the noise at its source has no such band.
+         *
+         * <p>0.25 per loop at ~45 Hz is a ~60 ms time constant: it cuts the noise to about a third
+         * and costs ~2 deg of transient lag at a brisk 45 deg/s chassis turn, which the P term
+         * removes within one camera frame.
+         */
+        public static final double HEADING_FF_FILTER = 0.25;
+
+        /**
+         * Deadband on the FILTERED heading rate, below which the feedforward is treated as zero.
+         *
+         * <p>Belt and braces with {@link #HEADING_FF_FILTER}: the filter shrinks the noise, this
+         * stops whatever is left from reaching the servos at all. A real chassis turn of 30 deg/s
+         * loses 4 deg/s of cancellation (13%), which the P term covers. Noise never gets through.
+         *
+         * <p>It sits on the FEEDFORWARD ONLY. The P term's path to the servos is untouched, so
+         * the turret can still make arbitrarily small aim corrections.
+         */
+        public static final double HEADING_FF_DEADBAND_RAD_S = Math.toRadians(4.0);
+
+        /**
+         * Consecutive camera frames showing far less turret motion than commanded before the
+         * turret is declared STALLED.
+         *
+         * <p>Why this is not optional at {@link #MAX_POWER} = 0.85: {@code powerToRate()} credits
+         * the dead-reckoned angle with motion for any power above KS, and nothing checks it. If the
+         * ring is physically blocked -- a tight spot, a hard stop, a jammed cable, two servos
+         * fighting -- the estimate runs away at up to 76 deg/s while the turret stands still. The
+         * {@link #MAX_VISION_RESIDUAL_RAD} budget of 30 deg is then spent in 0.4 s, after which
+         * {@code correctAngleFromVision} rejects every sighting FOREVER and the soft limits, which
+         * are enforced against that estimate, zero the power. The turret stops dead and the screen
+         * shows a plausible angle. This detector is the only thing that can see it, because the
+         * camera is the only sensor that observes the turret at all.
+         */
+        public static final int STALL_FRAMES = 5;
+
+        /** Modelled motion below which a frame is not evidence either way (too small to judge). */
+        public static final double STALL_MIN_MODELLED_RAD = Math.toRadians(2.0);
+
+        /** Measured motion under this fraction of the modelled motion counts as "not moving". */
+        public static final double STALL_RATIO = 0.25;
 
         /** Sweep speed while searching for the HIVE: slow enough that the camera catches it. */
         public static final double SCAN_RATE_RAD_S = Math.toRadians(45);
@@ -1049,7 +1114,9 @@ public final class RobotConstants {
         /** Turret speed during a flip, rad/s. Fast, but slow enough for the camera to catch tags. */
         public static double FLIP_RATE_RAD_S = Math.toRadians(150);
         /** Power cap during a flip / full sweep (MAX_POWER is for smooth aiming, too slow here). */
-        public static double FLIP_MAX_POWER = 0.6;
+        // 2026-12-11: 0.6 -> 0.8. At 0.6 the flip ran at 49.6 deg/s however fast FLIP_RATE asked,
+        // so spinning 300 deg round to the far side took 6.0 s -- a fifth of an autonomous.
+        public static double FLIP_MAX_POWER = 0.8;
         /** Start a flip only once the HIVE is this far past a limit (no flip-flopping on it). */
         public static final double FLIP_TRIGGER_RAD = Math.toRadians(5);
         /** A flip is finished this close to its goal. */

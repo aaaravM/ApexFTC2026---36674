@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.robotcore.util.Range;
+
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
@@ -258,6 +260,13 @@ public class AimController {
             double bearing = Math.toRadians(hiveTracker.getLastBearingDeg());
             turret.setVisionError(bearing + aimLead + trim, hiveTracker.getLastFrameNano());
 
+            // STALL CHECK. The camera is bolted to the turret, so it is the only thing on this
+            // robot that can tell whether the turret actually moved. powerToRate() otherwise
+            // credits the estimate with motion for any power above KS, so a jammed ring silently
+            // runs the estimate away at up to 76 deg/s until the soft limits kill the power -- a
+            // mechanical jam becoming a permanent software lockout, with plausible telemetry.
+            turret.checkStall(bearing, hiveTracker.getLastFrameNano());
+
             // And run the relation backwards to measure the turret itself: the target's bearing
             // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed
             // mount yaw, is where the turret is pointing.
@@ -269,7 +278,14 @@ public class AimController {
             // With the current mount (YAW 0, pivot at the origin, Y_IN 0) the orbit term vanishes
             // when the target is centred, but it reaches ~1.6 deg at 100 in and ~3.7 deg at 40 in
             // with the tag at the edge of frame.
-            double turretNow = turret.getAngleRad();
+            // The turret angle AS OF THE FRAME, not now. HiveTracker built the field estimate
+            // with the back-propagated angle; evaluating the inverse at the current angle instead
+            // leaves -(turret rate x latency) in the residual, which is a bias in the slew
+            // direction rather than noise, so the complementary filter cannot remove it -- it just
+            // drags the estimate against every slew.
+            double camLatencySec = Range.clip(
+                    (System.nanoTime() - hiveTracker.getLastFrameNano()) / 1e9, 0, 0.5);
+            double turretNow = turret.getAngleRad() - turret.getRateRadPerSec() * camLatencySec;
             double camXr = RobotConstants.Camera.X_IN;
             double camYr = RobotConstants.Camera.Y_IN;
             if (RobotConstants.Camera.MOUNTED_ON_TURRET) {
@@ -445,14 +461,25 @@ public class AimController {
     public void setPreSpinRpm(double rpm) { preSpinRpm = rpm; }
 
     /** All five gates. Feed a ball only when this is true. */
+    /**
+     * Everything that must be true before a ball is released.
+     *
+     * <p>{@code isSightingLive()} is in here deliberately: {@code hasTarget()} stays true for
+     * {@code Hive.MAX_ESTIMATE_AGE_SEC} on a remembered estimate, so without this a volley could
+     * be fired on an aim the camera has not confirmed for over a second -- the turret reporting
+     * "on target" against a dead-reckoned number. If the drivers report that it has stopped
+     * firing, THIS is the gate to relax first.
+     */
     public boolean isReadyToFire() {
         return aimingEnabled
                 && !flipping
+                && !turret.isStalled()
                 && assumedBall.canFire()
                 && solution.valid
                 && turret.isOnTarget()
                 && shooter.isAtSpeed()
-                && hiveTracker.hasTarget();
+                && hiveTracker.hasTarget()
+                && hiveTracker.isSightingLive();
     }
 
     /**
@@ -469,12 +496,18 @@ public class AimController {
     public String getReadinessText() {
         if (!aimingEnabled) return "AIM OFF";
         if (flipping) return "TURRET FLIPPING round to the other side";
+        String turretFault = turret.getFaultText();
+        if (turretFault != null) return turretFault;
         // An unidentified ball has no valid RPM, so firing it is a guaranteed miss that will get
         // blamed on the ballistics rather than on the color sensor.
         if (!assumedBall.canFire()) return "BALL NOT IDENTIFIED -- will not fire";
         if (!hiveTracker.hasTarget()) return "NO TARGET";
         if (!solution.valid) return "NO SOLUTION: " + solution.failReason;
         if (!turret.isOnTarget()) return String.format("TURRET %+.1f deg", turret.getErrorDeg());
+        if (!hiveTracker.isSightingLive()) {
+            return String.format("AIM NOT CONFIRMED: camera %.2fs stale",
+                    hiveTracker.getEstimateAgeSec());
+        }
         if (!shooter.isAtSpeed()) {
             // Say WHY it is not at speed when the shooter knows. "SPINNING" forever and "jammed"
             // or "the second flywheel is wired backwards" look identical otherwise, and in an

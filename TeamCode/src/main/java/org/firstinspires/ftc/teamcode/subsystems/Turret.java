@@ -109,9 +109,22 @@ public class Turret {
     private double headingRad;      // integral of the chassis rotation rate
     private double visionRefMotion, visionRefHeading;
 
+    // Low-pass state for the heading-rate feedforward. See Turret.HEADING_FF_FILTER.
+    private double headingVelFiltRad;
+    private boolean headingFiltSeeded;
+
+    // Stall detection. The camera is the only sensor that observes the turret, so a stall can
+    // only be seen by comparing the bearing it reports against the motion we modelled.
+    private double stallPrevBearingRad;
+    private long stallPrevFrameNano = -1;
+    private double stallPrevMotionRad;
+    private int stallFrames;
+    private boolean stalled;
+
     // Diagnostics.
     private int visionCorrections;
     private double lastVisionResidualRad;
+    private int visionRejections;
 
     public Turret(HardwareMap hardwareMap) {
         mode = RobotConstants.Turret.USE_POSITION_SERVOS
@@ -172,6 +185,11 @@ public class Turret {
     public void zeroAt(double angleRad) {
         estAngleRad = angleRad;
         lastRateRadPerSec = 0;
+        holding = false;        // else the first isOnTarget() after a re-zero uses the wide band
+        stalled = false;
+        stallFrames = 0;
+        stallPrevFrameNano = -1;
+        visionRejections = 0;
     }
 
     public void zeroHere() { zeroAt(0); }
@@ -199,13 +217,70 @@ public class Turret {
         double residual = Ballistics.wrapRad(measuredAngleRad - estAngleRad);
         // A residual larger than the mechanical travel is not a correction, it is a bad sighting
         // or a bad field estimate. Folding it in would throw the estimate somewhere it cannot be.
-        if (Math.abs(residual) > RobotConstants.Turret.MAX_VISION_RESIDUAL_RAD) return;
+        if (Math.abs(residual) > RobotConstants.Turret.MAX_VISION_RESIDUAL_RAD) {
+            // COUNTED, not silently dropped. Once this starts climbing the estimate has run away
+            // past the point where vision will ever pull it back, and every soft-limit decision
+            // from here on is made against a fiction. Put it on the driver station.
+            visionRejections++;
+            return;
+        }
         estAngleRad += Range.clip(alpha, 0, 1) * residual;
         lastVisionResidualRad = residual;
         visionCorrections++;
     }
 
     public int getVisionCorrectionCount() { return visionCorrections; }
+
+    /** Sightings thrown away for exceeding MAX_VISION_RESIDUAL_RAD. Climbing = estimate is lost. */
+    public int getVisionRejectionCount() { return visionRejections; }
+
+    /** True when the camera says the turret is not moving although it is being driven. */
+    public boolean isStalled() { return stalled; }
+
+    /**
+     * Compare what the camera saw against what the servo model claims, and latch a stall.
+     *
+     * <p>Call this once per NEW camera frame, with the raw camera-frame bearing. Between two
+     * frames the bearing should change by (chassis rotation - turret rotation); we only need the
+     * turret part, and {@code motionRad} is exactly the modelled turret part, so the test is
+     * "did the bearing move as much as the model says the turret did?".
+     *
+     * <p>Only frames where the model claims real movement count as evidence, so a turret sitting
+     * legitimately still never trips it.
+     */
+    public void checkStall(double rawBearingRad, long frameNano) {
+        if (stallPrevFrameNano > 0 && frameNano > stallPrevFrameNano) {
+            double modelled = Math.abs(motionRad - stallPrevMotionRad);
+            if (modelled >= RobotConstants.Turret.STALL_MIN_MODELLED_RAD
+                    && Math.abs(lastAppliedPower) > RobotConstants.Turret.KS) {
+                double measured = Math.abs(Ballistics.wrapRad(rawBearingRad - stallPrevBearingRad));
+                if (measured < RobotConstants.Turret.STALL_RATIO * modelled) {
+                    if (++stallFrames >= RobotConstants.Turret.STALL_FRAMES) stalled = true;
+                } else {
+                    stallFrames = 0;
+                    stalled = false;
+                }
+            }
+        }
+        stallPrevFrameNano = frameNano;
+        stallPrevBearingRad = rawBearingRad;
+        stallPrevMotionRad = motionRad;
+    }
+
+    /** Null when healthy; otherwise what to show the drivers. */
+    public String getFaultText() {
+        if (stalled) {
+            return String.format("TURRET STALLED: commanded %+.2f power, camera says it is not "
+                    + "turning. Check for a jam, a hard stop, or the two servos fighting (T14).",
+                    lastAppliedPower);
+        }
+        if (visionRejections > 20) {
+            return String.format("TURRET ANGLE LOST: %d sightings rejected as impossible. The "
+                    + "estimate has drifted past %.0f deg; re-INIT with the turret straight.",
+                    visionRejections, Math.toDegrees(RobotConstants.Turret.MAX_VISION_RESIDUAL_RAD));
+        }
+        return null;
+    }
 
     public double getLastVisionResidualDeg() { return Math.toDegrees(lastVisionResidualRad); }
 
@@ -306,10 +381,22 @@ public class Turret {
         visionErrorRad = bearingErrorRad;
         visionErrorNano = measurementNano;
         // Where the turret and chassis were when this frame was captured.
+        // INTERPOLATED. historyIndexAt returns the newest sample at or BEFORE the frame time, so
+        // taking it directly credits the compensation with up to one extra loop period of motion
+        // on every single frame -- a systematic under-correction, not noise.
         int idx = historyIndexAt(measurementNano);
         if (idx >= 0) {
-            visionRefMotion = histMotion[idx];
-            visionRefHeading = histHeading[idx];
+            int nxt = (idx + 1) % HIST;
+            if (idx != histHead && histNano[nxt] > histNano[idx]) {
+                double f = (measurementNano - histNano[idx])
+                        / (double) (histNano[nxt] - histNano[idx]);
+                f = Range.clip(f, 0, 1);
+                visionRefMotion = histMotion[idx] + f * (histMotion[nxt] - histMotion[idx]);
+                visionRefHeading = histHeading[idx] + f * (histHeading[nxt] - histHeading[idx]);
+            } else {
+                visionRefMotion = histMotion[idx];
+                visionRefHeading = histHeading[idx];
+            }
         } else {
             visionRefMotion = motionRad;
             visionRefHeading = headingRad;
@@ -432,7 +519,18 @@ public class Turret {
         // the loop: never differentiate the vision bearing, which arrives at camera rate and is
         // held constant between frames, so a 50 Hz loop differentiating it sees a staircase --
         // spikes on frame boundaries, zero in between.
-        rate += -headingVelRad;
+        // FILTERED, and dead-banded, and only here. While the turret is on target the P term is
+        // zero, so this term is the entire rate command -- and raw Pinpoint heading rate carries a
+        // few deg/s of noise, which crosses MIN_RATE_RAD_S and steps the power from 0 to 0.148
+        // (above breakaway) tens of times a second. That is the stutter. The RAW value is still
+        // what gets integrated into headingRad above, because the latency compensation needs the
+        // true integral; pairing a lagged feedforward with a true compensation integral is correct.
+        if (!headingFiltSeeded) { headingVelFiltRad = headingVelRad; headingFiltSeeded = true; }
+        headingVelFiltRad += RobotConstants.Turret.HEADING_FF_FILTER
+                * (headingVelRad - headingVelFiltRad);
+        double ff = Math.abs(headingVelFiltRad) < RobotConstants.Turret.HEADING_FF_DEADBAND_RAD_S
+                ? 0 : headingVelFiltRad;
+        rate += -ff;
 
         rate = Range.clip(rate, -RobotConstants.Turret.MAX_RATE_RAD_S,
                 RobotConstants.Turret.MAX_RATE_RAD_S);
@@ -452,13 +550,37 @@ public class Turret {
         double cap = scanning ? scanMaxPower : RobotConstants.Turret.MAX_POWER;
         power = Range.clip(power, -cap, cap);
 
-        // RAMP (from the team's working TurretAutoAim): speeding up or reversing is limited per
-        // loop so it never jerks; slowing down and stopping are always instant.
-        if (power != 0 && (Math.abs(power) > Math.abs(lastAppliedPower)
-                || Math.signum(power) != Math.signum(lastAppliedPower))) {
-            double r = RobotConstants.Turret.RAMP_PER_LOOP;
-            power = Range.clip(power, lastAppliedPower - r, lastAppliedPower + r);
+        // ---- RAMP, rewritten 2026-12-11 ---------------------------------------------------
+        //
+        // The old version clipped the new power into [last - r, last + r] whenever the magnitude
+        // rose OR the sign changed. Two things were wrong with that, and both got worse when
+        // MAX_POWER went from 0.3 to 0.85:
+        //
+        //   1. Starting from rest it stepped 0.08, 0.16, ... but KS is 0.129, so loop one commanded
+        //      a power that cannot move the ring: a guaranteed wasted loop every single move.
+        //   2. On a REVERSAL it walked DOWN through the old sign -- from +0.85 that is nine loops,
+        //      180 ms, and about 6 degrees of driving the WRONG WAY before it even reached zero.
+        //
+        // Now: stopping is instant (it always was), a reversal crosses zero immediately and
+        // restarts the ramp at breakaway in the NEW direction, and a rise starts from at least KS
+        // so the first loop always does something. Decelerating within one direction is instant
+        // too, which is what you want -- a CR servo has no inertia to speak of at this gearing.
+        double r = RobotConstants.Turret.RAMP_PER_LOOP;
+        if (power != 0) {
+            boolean reversing = lastAppliedPower != 0
+                    && Math.signum(power) != Math.signum(lastAppliedPower);
+            if (reversing) {
+                power = Math.copySign(
+                        Math.min(Math.abs(power), RobotConstants.Turret.KS + r), power);
+            } else if (Math.abs(power) > Math.abs(lastAppliedPower)) {
+                double floor = Math.max(Math.abs(lastAppliedPower), RobotConstants.Turret.KS);
+                power = Math.copySign(Math.min(Math.abs(power), floor + r), power);
+            }
         }
+
+        // A stalled turret is told to stop, and its estimate is frozen below. Driving harder into
+        // a jam only widens the phantom angle and risks the camera wiring.
+        if (stalled) power = 0;
 
         cr1.setPower(power);
         cr2.setPower(power);
@@ -467,7 +589,10 @@ public class Turret {
         // Latch the rate the APPLIED power should produce -- not the rate we asked for, so that
         // clamping and the limit guard above are reflected. It is integrated at the TOP of the
         // next update(), over the interval it was actually held for.
-        lastRateRadPerSec = powerToRate(power);
+        // Latched for integration at the TOP of the next update(). A stalled turret is credited
+        // with NO motion: that is the whole point of detecting it, since the runaway estimate is
+        // what turns a mechanical jam into a permanent software lockout.
+        lastRateRadPerSec = stalled ? 0 : powerToRate(power);
     }
 
     private void updatePositionServo() {
@@ -510,13 +635,23 @@ public class Turret {
      * clamp is what makes the loop survive a wrong servo model instead of oscillating on it.
      */
     private double compensatedVisionError() {
-        double raw = visionErrorRad;
-        double moved = (motionRad - visionRefMotion) + (headingRad - visionRefHeading);
+        // The two terms are NOT equally trustworthy, so they are no longer clamped as one sum.
+        //
+        // The chassis term is an integral of the Pinpoint's heading rate -- a real measurement, and
+        // the turret has genuinely rotated relative to the field by that much. Clamping it
+        // distorts a known quantity, and at the onset of a chassis turn the lumped clamp was
+        // distorting the error by several degrees.
+        //
+        // The turret term is an integral of a MODEL (powerToRate x RATE_AT_FULL_RAD_S). That is the
+        // one that cannot be trusted to have removed more error than there was, so that is the one
+        // that gets clamped -- against the error remaining after the chassis term.
+        double headingMoved = headingRad - visionRefHeading;
+        double resid = visionErrorRad - headingMoved;     // error if the turret had not moved
+        double turretMoved = motionRad - visionRefMotion;
         double slack = RobotConstants.Turret.MAX_COMP_OVERSHOOT_RAD;
-        // "We cannot have moved backwards, and we cannot have overshot by more than `slack`."
-        if (raw >= 0) moved = Range.clip(moved, -slack, raw + slack);
-        else          moved = Range.clip(moved, raw - slack, slack);
-        return raw - moved;
+        if (resid >= 0) turretMoved = Range.clip(turretMoved, -slack, resid + slack);
+        else            turretMoved = Range.clip(turretMoved, resid - slack, slack);
+        return resid - turretMoved;
     }
 
     // ==============================================================================================
@@ -566,8 +701,11 @@ public class Turret {
     /** On target: inside the stop zone (and, while parked there, until it drifts past RESUME). */
     public boolean isOnTarget() {
         if (isTargetBeyondLimit()) return false;   // parked at a limit, pointing short of it
+        // ALWAYS the tight band. RESUME_RAD exists to stop the turret chattering on the
+        // threshold (see update); using it here as well silently doubled the fire gate to 2 deg
+        // the moment `holding` latched -- 2.3 in of miss at 65 in, for free, on most shots.
         double e = Math.abs(activeErrorRad());
-        return holding ? e < RobotConstants.Turret.RESUME_RAD : e < RobotConstants.Turret.TOLERANCE_RAD;
+        return e < RobotConstants.Turret.TOLERANCE_RAD;
     }
 
     /**
@@ -626,6 +764,7 @@ public class Turret {
         pwmEnabled = false;
         lastAppliedPower = 0;
         lastRateRadPerSec = 0;
+        holding = false;        // a stale `holding` widens the fire gate right after re-enabling
     }
 
     /** Re-enable PWM. Call before the first aim command after a {@link #stop()}. */
