@@ -196,9 +196,7 @@ public final class Ballistics {
         final double dz = targetZ - RobotConstants.Camera.Z_IN;
         s.tableDistanceIn = Math.hypot(d, dz);
         s.physicsRpm = muzzleSpeedToRpm(muzzleSpeed, ball);
-        s.flywheelRpm = ShotTable.rpmAt(s.tableDistanceIn, s.physicsRpm,
-                k -> k <= Math.abs(dz) ? Double.NaN
-                        : stationaryRpm(Math.sqrt(k * k - dz * dz), rise, ball));
+        s.flywheelRpm = ShotTable.rpmAt(s.tableDistanceIn, s.physicsRpm, dz, rise, ball);
         s.fromTable = ShotTable.hasData();
 
         // ---- Sanity checks -------------------------------------------------------------------
@@ -224,7 +222,12 @@ public final class Ballistics {
      * past its last measured point.
      */
     public static double stationaryRpm(double d, double rise, BallType ball) {
-        double theta = Math.toRadians(RobotConstants.Shoot.LAUNCH_PITCH_DEG);
+        return stationaryRpm(d, rise, ball, RobotConstants.Shoot.LAUNCH_PITCH_DEG);
+    }
+
+    /** Same, for a given launch angle. ShotTable fits this angle to the measured shots. */
+    public static double stationaryRpm(double d, double rise, BallType ball, double pitchDeg) {
+        double theta = Math.toRadians(pitchDeg);
         double bracket = d * Math.tan(theta) - rise;
         if (d < 1e-6 || bracket <= 0) return Double.NaN;
         double t = Math.sqrt(2.0 * bracket / G_IN_S2);

@@ -469,6 +469,13 @@ public final class RobotConstants {
         public static final double[][] RPM_TABLE = {{66, 2317}, {74, 2335}};
 
         /**
+         * Launch angle the RPM curve uses with fewer than 2 saved points. With 2+ points ShotTable
+         * FITS the angle to them instead. This is a fitted "how the RPM grows with distance"
+         * number, not the hood angle (LAUNCH_PITCH_DEG, still used for flight time and lead).
+         */
+        public static final double RPM_MODEL_PITCH_DEG = 78.0;
+
+        /**
          * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
          * driving, the aim and RPM are worked out for where the robot WILL be by then.
          */

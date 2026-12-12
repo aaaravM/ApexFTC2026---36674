@@ -288,6 +288,8 @@ public class T22_ShotTuner extends OpMode {
         telemetry.addLine(String.format("--- RPM TABLE (D-pad UP/DOWN %.0f rpm, RIGHT save, LEFT delete) ---",
                 RPM_STEPS[rpmStepIdx]));
         telemetry.addLine("  " + ShotTable.describe());
+        telemetry.addLine(String.format("  curve fitted to %d points: launch %.1f deg (more points = better)",
+                ShotTable.size(), ShotTable.lastFittedPitchDeg()));
         telemetry.addLine("  paste: RPM_TABLE = " + ShotTable.asJava() + ";");
         telemetry.addLine(String.format("  paste: KV = %.6f; KP = %.5f; RPM_FILTER = %.2f;",
                 RobotConstants.Shoot.KV, RobotConstants.Shoot.KP, RobotConstants.Shoot.RPM_FILTER));
