@@ -42,36 +42,22 @@ feeds the flywheel directly and the auto assumes POLLEN.
 
 ---
 
-## 2. Measure four numbers, once
+## 2. Tune it first
 
-The code is complete but four constants cannot be derived — only measured. Until you do this the
-robot will move, but not well.
+**See [07-TUNE-AND-DRIVE.md](07-TUNE-AND-DRIVE.md)** for the T-numbers, the order to run them in,
+and both drivers' controls. The short version, for the auto specifically:
 
 | Run this | Measures | Write it into |
 |---|---|---|
+| **`T14 Turret Servo Test`** | which way each servo turns the ring | `Turret.REVERSE_SERVO_1/2` |
 | **`T16 Turret Servo Cal`** | `KS`, `RATE_AT_FULL_RAD_S` | `RobotConstants.Turret` |
-| **`T17 Feeder Test`** | that a volley empties all 4 balls (done 2026-12-07: 0.9 s) | `Feed.VOLLEY_MAX_MS` |
-| **`T13 Shooter Tuner`** stage 2 | real max flywheel RPM | `Shoot.MAX_FLYWHEEL_RPM` |
+| **`T22 Shot Tuner`** | RPM for each distance, with real shots | `Shoot.RPM_TABLE` |
 
-**T16** — hold R1 and release the instant the turret creeps; that power is `KS`. Do it from three
-or four different angles and **keep the largest**: stiction is not uniform around the ring, and a
-floor that only clears the easy part leaves the turret parked short of target *sometimes*, which is
-harder to chase than never arriving. Then mark the ring and press Y once: the turret runs at full
-power for a fixed burst (0.25 s, RT/LT to change) and stops by itself. Enter the angle it turned.
-Aim for 60–150°; lengthen the burst if it turned less.
+`RPM_TABLE` is currently **empty** and the physics is driving the RPM. The physics reproduced the
+team's own 78°-hood measurement to within 2%, but it is extrapolated to the 62° hood, so expect it
+to be close rather than exact until T22 has four or five saved points in it.
 
-**T17** — the robot has no kicker. Shooting runs **intake + transfer together, non-stop** (the
-team's own `Shoot4Auto` way); one-ball bursts sent two balls at a time on this robot. Load with
-**Y** (intake on/off) and hold **RB** (transfer up) until the front ball almost touches the wheel,
-**A** for the flywheel (2350 rpm), wait for **READY** (the controller buzzes). Two shooting styles,
-switched with the d-pad left/right: **HOLD** (hold RT, fires until you let go) and **ONE CLICK**
-(tap RT, fires 4 and stops). Both emptied 4 balls on 2026-12-07. **B** stops everything.
-
-**T13** — put the measured ceiling in `MAX_FLYWHEEL_RPM`. It is the in-range test for every shot, so
-if it is optimistic the ballistics will call shots valid that the wheel can never reach, and the
-auto waits forever on a flywheel that never settles.
-
-Nothing any tuning OpMode shows is saved. Write the numbers into the code and rebuild.
+**Nothing any tuning OpMode shows is saved.** Write the numbers into the code and rebuild.
 
 ---
 
@@ -140,11 +126,19 @@ POLLEN.
 
 ## Two things worth more than any software change
 
-**The hood is at 78°.** The CELL opening is a pentagon **12.04 in deep, tilted 59.8°** — a
-backward-leaning slot, not a hole in a table. A ball must arrive **descending about 30°** to pass
-down the tube. At 78° it arrives at **75°**, which is 45° off the tube axis, so it clips the inside
-instead of entering. It also puts NECTAR out of range past about 70 in. **50–60° is the fix**, and
-no amount of code substitutes for it.
+**The hood was rebuilt at 62°** (2026-12-11, was 78°). The CELL opening is a pentagon **12.04 in
+deep, tilted 59.8°** — a backward-leaning slot, not a hole in a table, so a ball must arrive
+**descending about 30°** to pass down the tube rather than clip the inside.
+
+At 78° it arrived at **75–77° at every distance**, which is 45° off the tube axis. Worse, the RPM
+it needed was simply unavailable: 2727 rpm at 80 in and 3027 at 100 in against a measured 2919 rpm
+ceiling, so **the far half of the field could not be reached at all**. At 62° the same shots want
+2027 and 2220 rpm, usable range goes from about 70 in to about 120 in, and 30° of arrival — dead on
+the tube axis — happens at 40 in of floor distance.
+
+Mid-field RPM dropping by ~580 also hands back the flywheel's recovery authority (287 rpm of
+correction headroom at 2450, versus 1071 at 1820), which is the other half of why four balls
+scored two.
 
 **The turret has no position sensor.** It works — the camera rides the turret, so the target's
 bearing in the camera frame is the aiming error directly, and vision corrects the dead-reckoned
@@ -164,3 +158,11 @@ wiring. Set `Turret.USE_POSITION_SERVOS = true` and the hardest part of that fil
 - `TipAutoBlue`'s start pose — a mirror about y = 72. Drive it before a match.
 - Camera intrinsics — from the lens datasheet, not a calibration. Run `tools/vision/calibrate.py`
   when there is time; expect `fx` around 905–940 at 1280 wide.
+- `Turret.RATE_AT_FULL_RAD_S` — 1.6 rad/s, derived from the servo datasheet through the 4.333:1
+  reduction and biased low, not measured. **Run T16 stage 2 and read the angle off the ring.**
+- `Turret.KS` — 0.129, measured once turning left. Repeat it eight times and keep the largest.
+- `Shoot.RPM_TABLE` and `Turret.AIM_OFFSET_TABLE` — both empty. T22 and T23 fill them with real shots.
+- Whether the camera can see the HIVE at range — depends on how high the tags sit, which is not in
+  the code. **Run T4 and read the elevation at about 65 in.** Near 0° is healthy; near −20° means
+  the mount is too high. Do not lower it before measuring: that would cost every sighting inside
+  about 56 in.
