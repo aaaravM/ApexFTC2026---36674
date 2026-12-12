@@ -625,7 +625,15 @@ public final class RobotConstants {
          * back within RECOVER_MAX_MS (flat battery), it feeds anyway rather than stall.
          * false = the old non-stop feed.
          */
-        public static boolean WAIT_FOR_RECOVERY = false;   // 2026-12-09: FAST (non-stop, like Shoot4Auto) is default; L3 toggles
+        // 2026-12-11: BACK TO true. It was set false on 2026-12-09 (commit 1e2484d) to match
+        // Shoot4Auto's non-stop feed, and the team then reported "we shoot 4 balls it makes 2"
+        // standing still at mid-field -- which is the exact failure the paragraph above describes,
+        // and which 1e2484d re-introduced. Four balls through the wheel in 0.9 s is one long dip:
+        // ball 1 leaves at the right speed and balls 2-4 leave slow and fall short.
+        //
+        // FAST is still one click away (gunner's L3) for when emptying the robot matters more than
+        // hitting with every ball -- the last seconds of a match, or clearing a jam.
+        public static boolean WAIT_FOR_RECOVERY = true;   // L3 toggles to FAST
 
         /**
          * TeleOp transfer button power when the INTAKE IS OFF, 0..1. Not final: T20 changes it.
@@ -745,16 +753,65 @@ public final class RobotConstants {
 
         // ---- Control -------------------------------------------------------------------------
 
+        // ---- The ring's physical speed ceiling, from the servo datasheet ---------------------
+        //
+        // This exists because a wrong RATE_AT_FULL_RAD_S is the most damaging single number on
+        // this robot, and on 2026-12-08 a wrong one was committed as "measured".
+        //
+        // The fitted servos are goBILDA 2000-0025-0003 (25-3, Speed). Datasheet no-load speed:
+        // 0.11 s/60 deg at 4.8 V, 0.09 at 6.0 V, 0.07 at 7.4 V. The REV Control Hub's servo rail
+        // is 5.0 V, which interpolates to 0.107 s/60 deg = 562 deg/s at the servo output.
+        //
+        // Through the 4.333:1 reduction that is 130 deg/s AT THE RING, carrying nothing.
+        /** Servo output speed at full power, no load, at the Control Hub's 5 V rail. */
+        public static final double SERVO_FREE_RATE_RAD_S = Math.toRadians(562);
+
+        /** Reduction from servo output to turret ring (15:65). */
+        public static final double GEAR_REDUCTION = 65.0 / 15.0;
+
         /**
-         * Turret rate at full power, rad/s. <b>MEASURE THIS with T16</b> -- every gain below is
-         * expressed against it, and the turret has no encoder: its angle is worked out from this
-         * rate, so a wrong value means a wrong angle.
-         *
-         * <p>2026-12-08: T16 Stage 2, a 0.25 s full-power burst turned the turret 90 deg =
-         * 360 deg/s = 6.28 rad/s (was the 2.8 nameplate guess). 90 is also T16's starting value:
-         * if the turret's aim drifts, re-measure the burst angle carefully.
+         * Hard physical ceiling on the ring's rate: no load, no camera, no friction. Nothing
+         * measured on this robot can legitimately exceed it, so it is used to clamp
+         * {@link #RATE_AT_FULL_RAD_S} below -- see the note there.
          */
-        public static final double RATE_AT_FULL_RAD_S = 6.28;
+        public static final double RING_RATE_CEILING_RAD_S = SERVO_FREE_RATE_RAD_S / GEAR_REDUCTION;
+
+        /**
+         * EDIT THIS after running T16 Stage 2. Turret rate at full power, rad/s.
+         *
+         * <p>Every gain below is expressed against it, and the turret has no encoder, so its angle
+         * is worked out by integrating this rate. A wrong value is wrong twice over: commands come
+         * out mis-scaled AND the angle estimate drifts.
+         *
+         * <p><b>History, because it matters.</b> 2026-12-08 committed 6.28 rad/s (360 deg/s) as
+         * "T16 Stage 2: a 0.25 s burst turned the turret 90 deg". But 90 deg is also the value
+         * T16's screen STARTS at, and 360 deg/s is 2.8x the no-load ceiling above -- the servos
+         * physically cannot do it. The default was accepted without measuring. In a 0.25 s burst
+         * this ring can turn about 32 deg, not 90.
+         *
+         * <p>What 6.28 did on the robot: commands came out 3.9x too weak (so KP_RATE = 2.5
+         * behaved like 0.64 and a 10 deg error produced 2.6 deg/s of real motion), and the angle
+         * estimate credited itself 3.9x the real motion -- about 27 deg of drift per second of
+         * slewing, against a vision corrector that can only claw back ~0.5 deg/s. Past
+         * MAX_VISION_RESIDUAL_RAD the corrector gives up entirely, the estimate runs into the soft
+         * limits, and the limits zero the power: the turret stops dead, or FLIPs for no reason.
+         *
+         * <p>1.6 rad/s (92 deg/s) is 71% of the no-load ceiling -- a realistic loaded figure for a
+         * ring carrying a camera and its service loop. It is deliberately biased LOW: too low
+         * over-commands slightly and lets the estimate lag, which vision corrects, whereas too
+         * high makes the estimate run away, which vision cannot.
+         */
+        private static final double MEASURED_RATE_RAD_S = 1.6;
+
+        /**
+         * {@link #MEASURED_RATE_RAD_S}, clamped to what the hardware can physically do.
+         *
+         * <p>The clamp is not decoration. It is the reason a mis-keyed T16 reading can never again
+         * put an impossible number into the one constant that both scales every command and drives
+         * the dead-reckoned angle.
+         */
+        public static final double RATE_AT_FULL_RAD_S =
+                Math.min(MEASURED_RATE_RAD_S, RING_RATE_CEILING_RAD_S);
 
         /**
          * Clamp on commanded rate. No reason to exceed what the servos can actually do -- so it
@@ -792,6 +849,22 @@ public final class RobotConstants {
 
         /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
         public static final double RAMP_PER_LOOP = 0.08;
+
+        /**
+         * How far past zero the latency compensation is allowed to carry the aim error.
+         *
+         * <p>The camera's bearing is 60-150 ms old, so Turret subtracts how far it has turned
+         * since the shutter opened. That subtraction uses {@link #RATE_AT_FULL_RAD_S} to model the
+         * servos, and if the model over-states the turret's speed the subtraction overshoots the
+         * raw error and the compensated error COMES OUT WITH THE OPPOSITE SIGN. The turret then
+         * drives away from a target it was already pointing at, the next frame says the same thing
+         * again, and that is a limit cycle -- the stutter.
+         *
+         * <p>Physically the compensation can only ever REMOVE error. Clamping it to leave at most
+         * this much overshoot means a servo model wrong by 4x still converges, just slower. It
+         * costs nothing when the model is right.
+         */
+        public static final double MAX_COMP_OVERSHOOT_RAD = Math.toRadians(3.0);
 
         /** Sweep speed while searching for the HIVE: slow enough that the camera catches it. */
         public static final double SCAN_RATE_RAD_S = Math.toRadians(45);

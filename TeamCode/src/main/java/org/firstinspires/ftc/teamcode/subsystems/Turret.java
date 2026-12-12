@@ -499,10 +499,24 @@ public class Turret {
      * Camera bearing, latency-compensated: take off what the turret and chassis have turned since
      * the frame. Both turning CCW shrink a target-to-the-left (positive) error.
      */
+    /**
+     * The camera-frame aim error, corrected for everything that has moved since the shutter opened.
+     *
+     * <p>The subtraction is CLAMPED so that it can only ever reduce the error, never reverse it by
+     * more than {@link RobotConstants.Turret#MAX_COMP_OVERSHOOT_RAD}. {@code motionRad} is an
+     * integral of a MODEL of the servos ({@code powerToRate}, scaled by
+     * {@code RATE_AT_FULL_RAD_S}), not a measurement, so when that constant is too large the raw
+     * subtraction flips the error's sign and the turret chases its own tail at camera rate. This
+     * clamp is what makes the loop survive a wrong servo model instead of oscillating on it.
+     */
     private double compensatedVisionError() {
-        return visionErrorRad
-                - (motionRad - visionRefMotion)
-                - (headingRad - visionRefHeading);
+        double raw = visionErrorRad;
+        double moved = (motionRad - visionRefMotion) + (headingRad - visionRefHeading);
+        double slack = RobotConstants.Turret.MAX_COMP_OVERSHOOT_RAD;
+        // "We cannot have moved backwards, and we cannot have overshot by more than `slack`."
+        if (raw >= 0) moved = Range.clip(moved, -slack, raw + slack);
+        else          moved = Range.clip(moved, raw - slack, slack);
+        return raw - moved;
     }
 
     // ==============================================================================================
