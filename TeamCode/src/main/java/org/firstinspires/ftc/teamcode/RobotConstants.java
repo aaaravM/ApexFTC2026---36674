@@ -316,7 +316,25 @@ public final class RobotConstants {
          * firing at full speed. Around 55-60 degrees would keep most of the entry forgiveness while
          * roughly halving both flight time and lead.
          */
-        public static final double LAUNCH_PITCH_DEG = 78.0;
+        // 2026-12-11: THE HOOD WAS REBUILT AT 62 DEGREES (team, measured). Was 78.
+        //
+        // Why it mattered, in one line: at 78 deg a 100 in shot needed 3027 rpm and the motors
+        // measure out at 2919, so the far half of the field was not reachable at all -- and the
+        // ball arrived 77 deg below horizontal into a 12 in slot whose tube axis is 30 deg, so
+        // it clipped the inside rather than entering.
+        //
+        // At 62 deg (aim height ~40 in, muzzle 14 in, efficiency 0.50):
+        //    floor   rpm   arrival        floor   rpm   arrival
+        //     40 in  1611    30 deg        90 in  2125    52 deg
+        //     60 in  1820    45 deg       110 in  2311    55 deg
+        //     70 in  1925    49 deg       120 in  2400    55 deg   <- usable limit
+        //     80 in  2027    51 deg       140 in  2568    56 deg   <- no recovery headroom
+        //
+        // Usable range went from about 70 in to about 120 in, mid-field rpm dropped ~580, and the
+        // recovery authority at mid-field went from 287 rpm to 1071 (see the KV/KP note below).
+        // 30 deg of arrival -- dead on the CELL's tube axis -- now happens at 40 in of floor
+        // distance instead of nowhere.
+        public static final double LAUNCH_PITCH_DEG = 62.0;
 
         /** Flywheel outside diameter in inches, INCLUDING any compliant wheel tread. TUNE ME. */
         public static final double FLYWHEEL_DIAMETER_IN = 4.0;
@@ -483,7 +501,19 @@ public final class RobotConstants {
         // DISTANCE = CAMERA LENS TO TAGS, straight line (tape measure, or the HIVE line on the
         // T18 screen). 2026-12-08 MEASURED by the team: 65.5 in needs 2450 rpm, "perfect".
         // With one point, other distances follow the physics curve scaled through it.
-        public static final double[][] RPM_TABLE = {{65.5, 2450}};
+        // EMPTIED 2026-12-11, and that is deliberate: the one point in here, 65.5 in = 2450 rpm,
+        // was measured against the 78 DEGREE hood. At the 62 deg hood the same spot needs about
+        // 1830 rpm. Keeping it would have put every shot 620 rpm long -- far worse than no table
+        // at all, because a table point OVERRIDES the physics it disagrees with.
+        //
+        // With the table empty the physics drives the RPM, and the physics is calibrated: at 78
+        // deg it reproduced that very measurement to within 2% for any aim height from 30 to 50
+        // in. Expect it to be close but not perfect at 62 deg, since the transfer efficiency
+        // (0.50) was fitted at the old hood angle.
+        //
+        // REBUILD IT WITH T22: stand still, nudge the RPM until the ball goes in, D-pad right to
+        // save. Four or five points from close to far, then paste ShotTable.asJava() in here.
+        public static final double[][] RPM_TABLE = {};
 
         /**
          * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
@@ -492,7 +522,12 @@ public final class RobotConstants {
         public static final double RELEASE_LATENCY_SEC = 0.10;
 
         /** The team's tested shooting speed (ApexTeleOp / Shoot4Auto). Used by T17. */
-        public static final double DEFAULT_RPM = 2350.0;
+        // 2026-12-11: 2350 -> 1900. This is only the PRE-SPIN speed, used before the camera has
+        // ranged anything, so it should sit near a typical shot: at the 62 deg hood mid-field
+        // (60-70 in of floor) wants 1820-1925 rpm. 2350 was the 78 deg hood's mid-field number
+        // and is now a long shot's worth too fast, so READY would arrive and then the wheel would
+        // have to spin DOWN for most real shots.
+        public static final double DEFAULT_RPM = 1900.0;
 
         /** Number of velocity samples to average, to fight 56-counts/rev quantisation. */
         public static final int RPM_SAMPLE_COUNT = 5;

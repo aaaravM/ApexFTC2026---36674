@@ -24,7 +24,7 @@ import java.util.List;
  *   RT (click)     intake IN  on/off            LT (click)   intake OUT on/off
  *   RB (click)     transfer   on/off            LB (hold)    transfer backward
  *   D-pad L/R      pick which % to change       D-pad up/dn  that % +/- 5
- *   A              flywheel on/off (2350 rpm), to see balls actually leave
+ *   A              flywheel on/off (Shoot.DEFAULT_RPM), to see balls actually leave
  *   B              everything off
  * </pre>
  * Nothing is saved: write the % you like into RobotConstants (shown at the bottom).

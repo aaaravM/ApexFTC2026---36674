@@ -21,7 +21,7 @@ import org.firstinspires.ftc.teamcode.subsystems.Shooter;
  *
  * <p>The flywheel is ON in belt mode. Balls are launched: aim the robot at a wall or net.
  * <pre>
- *   A  (Cross)          flywheel on / off              (starts at 2350 rpm, the team's speed)
+ *   A  (Cross)          flywheel on / off              (starts at Shoot.DEFAULT_RPM)
  *   dpad up/down        flywheel RPM +/- 50
  *   dpad left/right     switch shooting style: HOLD  or  ONE CLICK
  *   RT (R2)             shoot.  HOLD: fires until you let go.  ONE CLICK: one tap fires 4.
