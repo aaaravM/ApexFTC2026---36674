@@ -62,6 +62,14 @@ public class PedroOdometry implements PoseSource {
     private double fieldVelX, fieldVelY, headingVelRad;
     private double robotVelForward, robotVelLeft;
 
+    // Field acceleration, for the shot-on-the-move lead. Implemented here for real rather than
+    // defaulted to 0 on the interface: the autonomous runs on THIS class, so a stub would make the
+    // acceleration lead work in TeleOp and silently vanish in the auto.
+    private double accelX, accelY;
+    private double prevVelX, prevVelY;
+    private long prevAccelNano;
+    private boolean accelPrimed;
+
     public PedroOdometry(HardwareMap hardwareMap, Follower follower) {
         this.follower = follower;
         // Diagnostics only. Never call update() or any setter on this handle -- it is the same
@@ -98,6 +106,25 @@ public class PedroOdometry implements PoseSource {
         robotVelLeft = twist.vy;
 
         long now = System.nanoTime();
+
+        // Same filter constant as Odometry, so the two pose sources behave identically.
+        if (!accelPrimed) {
+            prevVelX = fieldVelX;
+            prevVelY = fieldVelY;
+            prevAccelNano = now;
+            accelPrimed = true;
+        } else {
+            double dt = (now - prevAccelNano) / 1e9;
+            prevAccelNano = now;
+            if (dt > 1e-4 && dt <= 0.25) {
+                final double a = 0.20;
+                accelX += a * ((fieldVelX - prevVelX) / dt - accelX);
+                accelY += a * ((fieldVelY - prevVelY) / dt - accelY);
+                prevVelX = fieldVelX;
+                prevVelY = fieldVelY;
+            }
+        }
+
         history.addLast(new PoseSource.TimedPose(now, x, y, headingRad));
         long cutoff = now - (long) (RobotConstants.Odo.POSE_HISTORY_SECONDS * 1e9);
         while (!history.isEmpty() && history.peekFirst().nanoTime < cutoff) {
@@ -144,6 +171,12 @@ public class PedroOdometry implements PoseSource {
 
     /** Rotation rate, rad/s CCW. The turret uses this as feedforward. */
     public double getHeadingVelRad() { return headingVelRad; }
+
+    @Override
+    public double getFieldAccelX() { return accelX; }
+
+    @Override
+    public double getFieldAccelY() { return accelY; }
 
     // ---------------------------------------------------------------------------------------
     // Latency compensation -- no library equivalent in Pedro v3

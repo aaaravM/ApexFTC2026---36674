@@ -118,8 +118,14 @@ public class Turret {
     private double stallPrevBearingRad;
     private long stallPrevFrameNano = -1;
     private double stallPrevMotionRad;
+    private double stallPrevHeadingRad;
     private int stallFrames;
     private boolean stalled;
+    private long stalledSinceNano;
+
+    // Line-of-sight rate feedforward: how fast the bearing to the target is sweeping because the
+    // CHASSIS IS TRANSLATING. See the note in update().
+    private double targetRateRad, targetRateFiltRad;
 
     // Diagnostics.
     private int visionCorrections;
@@ -248,14 +254,46 @@ public class Turret {
      * <p>Only frames where the model claims real movement count as evidence, so a turret sitting
      * legitimately still never trips it.
      */
-    public void checkStall(double rawBearingRad, long frameNano) {
+    public void checkStall(double rawBearingRad, long frameNano, double robotSpeedIn) {
+        // RELEASE a latched stall, so one false trip cannot end the match's turret. The detector
+        // cuts the power, so without a way out a single bad call is unrecoverable.
+        if (stalled && (System.nanoTime() - stalledSinceNano) / 1e9
+                > RobotConstants.Turret.STALL_RETRY_SEC) {
+            stalled = false;
+            stallFrames = 0;
+        }
+
         if (stallPrevFrameNano > 0 && frameNano > stallPrevFrameNano) {
             double modelled = Math.abs(motionRad - stallPrevMotionRad);
-            if (modelled >= RobotConstants.Turret.STALL_MIN_MODELLED_RAD
-                    && Math.abs(lastAppliedPower) > RobotConstants.Turret.KS) {
-                double measured = Math.abs(Ballistics.wrapRad(rawBearingRad - stallPrevBearingRad));
-                if (measured < RobotConstants.Turret.STALL_RATIO * modelled) {
-                    if (++stallFrames >= RobotConstants.Turret.STALL_FRAMES) stalled = true;
+
+            // SUBTRACT THE CHASSIS ROTATION -- this is what the first version of this method got
+            // wrong, and it was the dangerous kind of wrong.
+            //
+            // The camera-frame bearing is (target bearing in field) - heading - turret angle. When
+            // the chassis rotates and the turret counter-rotates to hold aim -- which is exactly
+            // what the rotation feedforward makes it do, correctly -- the bearing does not change
+            // at all while the modelled turret motion is large. Comparing the raw bearing change
+            // against the modelled motion therefore declared a STALL every time the robot turned,
+            // cut the turret power, and held the fire gate shut for the rest of the match.
+            //
+            // The turret's observed motion is -(delta bearing) - (delta heading).
+            double observed = Math.abs(
+                    -Ballistics.wrapRad(rawBearingRad - stallPrevBearingRad)
+                    - (headingRad - stallPrevHeadingRad));
+
+            // And skip the test entirely while translating: the bearing to a fixed target sweeps
+            // on its own at the line-of-sight rate, which over one frame is the same order as
+            // STALL_MIN_MODELLED_RAD.
+            boolean testable = robotSpeedIn < RobotConstants.Turret.STALL_MAX_SPEED_IN_S
+                    && modelled >= RobotConstants.Turret.STALL_MIN_MODELLED_RAD
+                    && Math.abs(lastAppliedPower) > RobotConstants.Turret.KS;
+
+            if (testable) {
+                if (observed < RobotConstants.Turret.STALL_RATIO * modelled) {
+                    if (++stallFrames >= RobotConstants.Turret.STALL_FRAMES) {
+                        if (!stalled) stalledSinceNano = System.nanoTime();
+                        stalled = true;
+                    }
                 } else {
                     stallFrames = 0;
                     stalled = false;
@@ -265,7 +303,15 @@ public class Turret {
         stallPrevFrameNano = frameNano;
         stallPrevBearingRad = rawBearingRad;
         stallPrevMotionRad = motionRad;
+        stallPrevHeadingRad = headingRad;
     }
+
+    /**
+     * The rate at which the bearing to the target is sweeping because the CHASSIS IS TRANSLATING,
+     * rad/s. Set it every loop from {@code Ballistics.Solution.azimuthRateRadPerSec}, or 0 when
+     * there is no solution.
+     */
+    public void setTargetRateRadPerSec(double rateRadPerSec) { targetRateRad = rateRadPerSec; }
 
     /** Null when healthy; otherwise what to show the drivers. */
     public String getFaultText() {
@@ -530,7 +576,32 @@ public class Turret {
                 * (headingVelRad - headingVelFiltRad);
         double ff = Math.abs(headingVelFiltRad) < RobotConstants.Turret.HEADING_FF_DEADBAND_RAD_S
                 ? 0 : headingVelFiltRad;
-        rate += -ff;
+
+        // ---- AND CANCEL THE SWEEP CAUSED BY TRANSLATION ------------------------------------
+        //
+        // This is the shoot-on-the-move fix, and the omission it repairs was the real reason the
+        // fire gate never opened while driving.
+        //
+        // The turret has to hold a FIELD bearing, and that bearing sweeps for two reasons: the
+        // chassis rotating (cancelled above, exactly, by -headingVel) and the chassis
+        // TRANSLATING past the target. Only the first was cancelled. A pure proportional rate
+        // loop can only produce a rate by holding an error, so it settled at
+        // error = LOS_rate / KP_RATE and STAYED there for as long as the robot kept moving:
+        // 32.6 deg/s of sweep at 65 in and 40 in/s, divided by KP_RATE 2.5, is 13 degrees of
+        // standing lag -- about 15 inches of miss. And isOnTarget() uses a 1.0 deg band, so it was
+        // false above 2.84 in/s of lateral speed. Walking pace.
+        //
+        // Like the rotation term this is a RATE, so there is no gain to get wrong: the required
+        // turret rate is d/dt(azimuth - heading) = azimuthRate - headingRate, and both halves are
+        // now present. Filtered and dead-banded for the same reason as the heading term -- it
+        // comes from Pinpoint velocity, and its noise would otherwise reach the servos.
+        targetRateFiltRad += RobotConstants.Turret.HEADING_FF_FILTER
+                * (targetRateRad - targetRateFiltRad);
+        double los = scanning || Math.abs(targetRateFiltRad)
+                        < RobotConstants.Turret.LOS_FF_DEADBAND_RAD_S
+                ? 0 : targetRateFiltRad;
+
+        rate += -ff + los;
 
         rate = Range.clip(rate, -RobotConstants.Turret.MAX_RATE_RAD_S,
                 RobotConstants.Turret.MAX_RATE_RAD_S);

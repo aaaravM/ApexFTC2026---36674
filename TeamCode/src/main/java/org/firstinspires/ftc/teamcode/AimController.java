@@ -180,6 +180,8 @@ public class AimController {
                 }
             }
 
+            // No solution, so no sweep rate: a stale value would keep driving the turret.
+            turret.setTargetRateRadPerSec(0);
             driveTurret();
             return;
         }
@@ -198,17 +200,34 @@ public class AimController {
         // While driving, aim from where the robot WILL be when the ball actually leaves (the
         // belt takes ~0.1 s to carry it into the wheel), not from where it is now.
         double ahead = leadEnabled ? RobotConstants.Shoot.RELEASE_LATENCY_SEC : 0;
-        double muzzleFieldX = odometry.getX() + odometry.getFieldVelX() * ahead
+
+        // THE VELOCITY THE BALL WILL ACTUALLY INHERIT, which is the velocity at RELEASE, not now.
+        // The belt takes RELEASE_LATENCY_SEC to carry the ball into the wheel, and a mecanum
+        // accelerates hard: at 150 in/s^2 over 0.10 s the velocity is 15 in/s different by the
+        // time the ball leaves, which at 65 in is over 10 inches of lateral miss. It is systematic
+        // in the direction of acceleration, so it reads as "it misses whenever I am on the sticks"
+        // rather than as scatter.
+        //
+        // Clamped because acceleration is a differentiated velocity and so the noisiest number in
+        // the chain. The clamp bounds the DAMAGE: at worst this term is as wrong as omitting it
+        // was, never worse.
+        double clamp = RobotConstants.Shoot.ACCEL_LEAD_CLAMP_IN_S;
+        double relVx = odometry.getFieldVelX()
+                + (leadEnabled ? Range.clip(odometry.getFieldAccelX() * ahead, -clamp, clamp) : 0);
+        double relVy = odometry.getFieldVelY()
+                + (leadEnabled ? Range.clip(odometry.getFieldAccelY() * ahead, -clamp, clamp) : 0);
+
+        double muzzleFieldX = odometry.getX() + relVx * ahead
                 + RobotConstants.Shoot.MUZZLE_X_IN * cos - RobotConstants.Shoot.MUZZLE_Y_IN * sin;
-        double muzzleFieldY = odometry.getY() + odometry.getFieldVelY() * ahead
+        double muzzleFieldY = odometry.getY() + relVy * ahead
                 + RobotConstants.Shoot.MUZZLE_X_IN * sin + RobotConstants.Shoot.MUZZLE_Y_IN * cos;
 
         solution = Ballistics.solve(
                 muzzleFieldX, muzzleFieldY, RobotConstants.Shoot.MUZZLE_Z_IN,
                 hiveTracker.getTargetFieldX(), hiveTracker.getTargetFieldY(),
                 hiveTracker.getTargetFieldZ(),
-                leadEnabled ? odometry.getFieldVelX() : 0,
-                leadEnabled ? odometry.getFieldVelY() : 0,
+                leadEnabled ? relVx : 0,
+                leadEnabled ? relVy : 0,
                 heading,
                 assumedBall);
 
@@ -243,6 +262,11 @@ public class AimController {
             // Hold the last good speed so we are ready the moment we are back in range.
             shooter.setTargetRpm(shooter.getTargetRpm());
         }
+        // Cancel the bearing sweep caused by translating past the target. Without this a
+        // proportional turret loop holds a standing error of (sweep rate / KP_RATE) for the whole
+        // time the robot is moving -- 13 degrees at 65 in and 40 in/s.
+        turret.setTargetRateRadPerSec(solution.valid ? solution.azimuthRateRadPerSec : 0);
+
         turret.setTargetFieldAngleRad(aimAzimuth + trim, heading);
 
         // ---- Vision closes the turret loop, and also measures the turret -------------------
@@ -271,7 +295,7 @@ public class AimController {
             // credits the estimate with motion for any power above KS, so a jammed ring silently
             // runs the estimate away at up to 76 deg/s until the soft limits kill the power -- a
             // mechanical jam becoming a permanent software lockout, with plausible telemetry.
-            turret.checkStall(bearing, hiveTracker.getLastFrameNano());
+            turret.checkStall(bearing, hiveTracker.getLastFrameNano(), odometry.getSpeed());
 
             // And run the relation backwards to measure the turret itself: the target's bearing
             // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed

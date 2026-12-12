@@ -610,6 +610,18 @@ public final class RobotConstants {
          */
         public static final double RELEASE_LATENCY_SEC = 0.10;
 
+        /**
+         * Hard cap on how much velocity the acceleration term may add to the lead, in/s.
+         *
+         * <p>The ball inherits the robot's velocity AT RELEASE, not the velocity one belt-travel
+         * earlier, so the lead needs {@code v + a * latency}. But {@code a} is a differentiated
+         * velocity and therefore the noisiest number in the whole chain. This clamp is a bound on
+         * the DAMAGE, not a promise of improvement: 15 in/s is about 10 in of lateral miss at
+         * 65 in, so a completely wrong acceleration estimate can never be worse than having no
+         * acceleration term at all -- which is where the code was before.
+         */
+        public static final double ACCEL_LEAD_CLAMP_IN_S = 15.0;
+
         /** The team's tested shooting speed (ApexTeleOp / Shoot4Auto). Used by T17. */
         // 2026-12-11: 2350 -> 1900. This is only the PRE-SPIN speed, used before the camera has
         // ranged anything, so it should sit near a typical shot: at the 62 deg hood mid-field
@@ -1060,6 +1072,30 @@ public final class RobotConstants {
          * the turret can still make arbitrarily small aim corrections.
          */
         public static final double HEADING_FF_DEADBAND_RAD_S = Math.toRadians(4.0);
+
+        /**
+         * Deadband on the LINE-OF-SIGHT rate feedforward, below which it is treated as zero.
+         *
+         * <p>The companion to {@link #HEADING_FF_DEADBAND_RAD_S}, and it exists for the same
+         * reason: the LOS rate is computed from Pinpoint velocity, so its noise would otherwise
+         * reach the servos through the same path that used to buzz them.
+         */
+        public static final double LOS_FF_DEADBAND_RAD_S = Math.toRadians(2.0);
+
+        /** A latched stall releases after this long, so one false trip cannot end the match. */
+        public static final double STALL_RETRY_SEC = 1.0;
+
+        /**
+         * Above this translation speed the stall test is skipped entirely.
+         *
+         * <p>The test compares the camera bearing against the turret's modelled motion, and while
+         * the robot TRANSLATES the bearing to a fixed target sweeps on its own at the
+         * line-of-sight rate (32 deg/s at 65 in and 40 in/s). Over a 55 ms frame that is 1.8 deg
+         * of bearing change the turret did not cause -- comparable to STALL_MIN_MODELLED_RAD, so
+         * it would corrupt the comparison in both directions. A stall matters most on a parked
+         * robot lining up a shot; while driving, a false positive is far worse than a missed one.
+         */
+        public static final double STALL_MAX_SPEED_IN_S = 8.0;
 
         /**
          * Consecutive camera frames showing far less turret motion than commanded before the

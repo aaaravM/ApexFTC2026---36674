@@ -86,6 +86,14 @@ public final class Ballistics {
         /** How far the moving-shot correction moved our aim, radians. Zero when stationary. */
         public double leadAngleRad;
 
+        /**
+         * How fast the azimuth to the VIRTUAL target is sweeping, rad/s CCW, purely because the
+         * chassis is translating. Feed it to {@code Turret.setTargetRateRadPerSec} -- without it a
+         * proportional turret loop holds a standing error of (this / KP_RATE) for the whole time
+         * the robot is moving, which is 13 degrees at 65 in and 40 in/s.
+         */
+        public double azimuthRateRadPerSec;
+
         /** Human-readable reason when {@link #valid} is false. */
         public String failReason = "";
 
@@ -185,6 +193,24 @@ public final class Ballistics {
         s.fieldAzimuthRad = azimuth;
         s.turretAngleRad = wrapRad(azimuth - robotHeading);
         s.leadAngleRad = wrapRad(azimuth - actualAzimuth);
+
+        // ---- The line-of-sight rate, for the turret's feedforward -------------------------
+        //
+        // d/dt atan2(dy, dx) with the muzzle moving at (robotVx, robotVy) and the target fixed is
+        // (vx*dy - vy*dx) / d^2. The `coupling` term accounts for the VIRTUAL target also moving
+        // as the flight time changes with radial speed: closing shortens t, which pulls the
+        // virtual target back toward the real one. Verified against a numerical derivative.
+        {
+            double vdx = (targetX - robotVx * t) - muzzleX;
+            double vdy = (targetY - robotVy * t) - muzzleY;
+            double radial = (robotVx * vdx + robotVy * vdy) / d;      // + = closing
+            double tPrime = tanTheta / (G_IN_S2 * t);
+            double coupling = 1.0 + tPrime * radial;
+            // Guard the singularity: coupling -> 0 is the geometry where a small azimuth change
+            // feeds back through the flight time without limit, and the rate is meaningless there.
+            if (Math.abs(coupling) < 0.2) coupling = Math.copySign(0.2, coupling);
+            s.azimuthRateRadPerSec = (robotVx * vdy - robotVy * vdx) / (d * d * coupling);
+        }
         // RPM: the MEASURED table when there is one (ShotTable), else the physics. Either way at
         // the VIRTUAL distance, so driving toward the HIVE lowers it and driving away raises it.
         // The gunner's RPM trim is included, so "out of range" below accounts for it.

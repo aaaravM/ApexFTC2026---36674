@@ -67,6 +67,19 @@ public interface PoseSource {
     double getHeadingVelRad();
 
     /**
+     * Field +X acceleration, in/s^2.
+     *
+     * <p>Declared on the interface with NO default deliberately. A default of 0 here would make
+     * the acceleration lead silently vanish in autonomous (which runs on PedroOdometry) while
+     * working in TeleOp -- the kind of difference that reads as "the auto just misses" and takes
+     * a season to find.
+     */
+    double getFieldAccelX();
+
+    /** Field +Y acceleration, in/s^2. See {@link #getFieldAccelX()}. */
+    double getFieldAccelY();
+
+    /**
      * The pose as it was at {@code nanoTime}, interpolated from stored history.
      *
      * <p>This is what makes vision usable: a camera frame is 30-100 ms old by the time it is
