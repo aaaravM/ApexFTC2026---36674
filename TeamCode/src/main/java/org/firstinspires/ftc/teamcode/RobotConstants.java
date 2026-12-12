@@ -464,7 +464,9 @@ public final class RobotConstants {
         // DISTANCE = CAMERA LENS TO TAGS, straight line (tape measure, or the HIVE line on the
         // T18 screen). 2026-12-08 MEASURED by the team: 65.5 in needs 2450 rpm, "perfect".
         // With one point, other distances follow the physics curve scaled through it.
-        public static final double[][] RPM_TABLE = {{65.5, 2450}};
+        // 2026-12-11 T22 on the robot: 66 in = 2317 (physics 2342, trim -25) and 74 in = 2335
+        // (physics 2510, trim -175). The 65.5 = 2450 point had been deleted in T22 that day.
+        public static final double[][] RPM_TABLE = {{66, 2317}, {74, 2335}};
 
         /**
          * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
@@ -570,7 +572,7 @@ public final class RobotConstants {
         public static final double RETURN_MS = 220;
 
         /** Transfer belt power. Geared 1/6 overall; positive moves balls toward the shooter. */
-        public static final double TRANSFER_POWER = 1.0;
+        public static double TRANSFER_POWER = 1.0;   // not final: T22 tunes the volley feed speed
 
         /**
          * THE ROBOT HAS NO KICKER (confirmed 2026-12-07), so one shot is one burst of the transfer
@@ -597,6 +599,16 @@ public final class RobotConstants {
 
         /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
         public static final double REARM_RPM = 60;
+
+        /**
+         * Volley ball counter (2026-12-11): a ball = the wheel falls this far below its latest
+         * PEAK. Measured from the peak, not the target, because in a FAST burst the next ball
+         * arrives before the wheel is back to target (the old counter said "0 balls" for 4).
+         */
+        public static double BALL_DROP_RPM = 100;
+
+        /** After a counted ball, the wheel must climb this much off its low point to re-arm. */
+        public static double BALL_REARM_RISE_RPM = 30;
 
         /** One-click volley: how many balls one RT press fires (the robot holds 4). */
         public static final int VOLLEY_BALLS = 4;

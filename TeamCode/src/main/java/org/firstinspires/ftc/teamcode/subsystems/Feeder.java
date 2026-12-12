@@ -384,6 +384,7 @@ public class Feeder {
                 setFeed(RobotConstants.Feed.TRANSFER_POWER, Intake.MAIN_POWER);
                 feedOn = true;
                 dipArmed = true;
+                dipPeak = Double.NaN;
                 state = State.RAPID;
                 stateEnteredNano = now;
                 lastGateNano = now;
@@ -496,17 +497,31 @@ public class Feeder {
         }
     }
 
-    /** Continuous feeding: count each dip once, re-arming when the wheel recovers (Shoot4Auto). */
+    /**
+     * Continuous feeding: one ball = the wheel falls BALL_DROP_RPM below its latest peak. Re-arms
+     * once the wheel climbs BALL_REARM_RISE_RPM off its low point, so balls that come before the
+     * wheel is fully back are still counted.
+     */
     private void countDip() {
         if (shooter == null || shooter.getTargetRpm() <= 0) return;
-        double drop = shooter.getTargetRpm() - shooter.getCurrentRpm();
-        if (dipArmed && drop > RobotConstants.Feed.DIP_RPM) {
-            shotsFired++;
-            dipArmed = false;
-        } else if (!dipArmed && drop < RobotConstants.Feed.REARM_RPM) {
-            dipArmed = true;
+        double rpm = shooter.getCurrentRpm();
+        if (dipArmed) {
+            if (Double.isNaN(dipPeak) || rpm > dipPeak) dipPeak = rpm;
+            if (dipPeak - rpm > RobotConstants.Feed.BALL_DROP_RPM) {
+                shotsFired++;
+                dipArmed = false;
+                dipLow = rpm;
+            }
+        } else {
+            dipLow = Math.min(dipLow, rpm);
+            if (rpm - dipLow > RobotConstants.Feed.BALL_REARM_RISE_RPM) {
+                dipArmed = true;
+                dipPeak = rpm;
+            }
         }
     }
+
+    private double dipPeak = Double.NaN, dipLow;
 
     /** The ball hit the wheel: speed fell DIP_RPM below target. Needs a shooter that is running. */
     private boolean flywheelDipped() {

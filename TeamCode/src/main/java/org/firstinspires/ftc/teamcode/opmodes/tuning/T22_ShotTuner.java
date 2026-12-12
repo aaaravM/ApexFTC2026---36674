@@ -33,17 +33,25 @@ import java.util.List;
  *   R2 (tap)        SHOOT ALL (waits for READY)     L2 + R2   shoot now, no aim check
  *   R1 (click)      intake on/off (transfer 40%)    L1 hold   intake + transfer backward
  *   Cross           auto-aim + flywheel on/off
- *   D-pad up/down   RPM +/- 25 here                 D-pad right  SAVE  (distance = RPM)
+ *   D-pad up/down   RPM +/- the RPM STEP setting    D-pad right  SAVE  (distance = RPM)
  *   D-pad left      delete the saved point nearest here
- *   Circle          pick a PIDF setting             Triangle / Square  setting up / down
- *   Share           PIDF back to ApexTeleOp values
+ *   Circle          pick a setting                  Triangle / Square  setting up / down
+ *   Share           PIDF + burst back to ApexTeleOp / default values
+ * </pre>
+ * Settings: KV, KP, FILTER (the ApexTeleOp flywheel loop), RPM STEP (1/5/10/25/50 per D-pad
+ * press), BURST (FAST = non-stop, ACCURATE = each ball waits for the wheel), FEED POWER (volley
+ * belt speed: slower = more time for the wheel between balls), BOOST + BOOST KP (extra push only
+ * while the wheel is knocked down by a ball).
+ * <pre>
  * </pre>
  */
 @TeleOp(name = "T22 Shot Tuner (PIDF + RPM by distance)", group = "Test")
 public class T22_ShotTuner extends OpMode {
 
-    private static final String[] NAMES = {"KV", "KP", "FILTER"};
-    private static final double[] STEPS = {0.000005, 0.00002, 0.05};
+    private static final String[] NAMES =
+            {"KV", "KP", "FILTER", "RPM STEP", "BURST", "FEED POWER", "BOOST", "BOOST KP"};
+    private static final double[] RPM_STEPS = {1, 5, 10, 25, 50};
+    private int rpmStepIdx = 1;   // 5 rpm per press
     private static final double DRIVE_SCALE = 0.5;
 
     private List<LynxModule> hubs;
@@ -167,8 +175,8 @@ public class T22_ShotTuner extends OpMode {
             } else { shotPending = true; note = ""; }
         }
 
-        if (gamepad1.dpad_up && !prev.dpad_up) ShotTable.setTrimRpm(ShotTable.getTrimRpm() + 25);
-        if (gamepad1.dpad_down && !prev.dpad_down) ShotTable.setTrimRpm(ShotTable.getTrimRpm() - 25);
+        if (gamepad1.dpad_up && !prev.dpad_up) ShotTable.setTrimRpm(ShotTable.getTrimRpm() + RPM_STEPS[rpmStepIdx]);
+        if (gamepad1.dpad_down && !prev.dpad_down) ShotTable.setTrimRpm(ShotTable.getTrimRpm() - RPM_STEPS[rpmStepIdx]);
         Ballistics.Solution s = aim.getSolution();
         if (gamepad1.dpad_right && !prev.dpad_right) save(s);
         if (gamepad1.dpad_left && !prev.dpad_left) {
@@ -185,16 +193,27 @@ public class T22_ShotTuner extends OpMode {
             RobotConstants.Shoot.KP = 0.00030;
             RobotConstants.Shoot.KI = 0.0;
             RobotConstants.Shoot.RPM_FILTER = 0.6;
-            note = "PIDF reset to ApexTeleOp values";
+            RobotConstants.Shoot.RECOVERY_BOOST = false;
+            RobotConstants.Shoot.KP_RECOVER = 0.0008;
+            RobotConstants.Feed.WAIT_FOR_RECOVERY = false;
+            RobotConstants.Feed.TRANSFER_POWER = 1.0;
+            note = "Reset to ApexTeleOp values, FAST burst, feed 100%";
         }
     }
 
     private void change(int dir) {
         switch (sel) {
-            case 0: RobotConstants.Shoot.KV = Math.max(0, RobotConstants.Shoot.KV + dir * STEPS[0]); break;
-            case 1: RobotConstants.Shoot.KP = Math.max(0, RobotConstants.Shoot.KP + dir * STEPS[1]); break;
-            default: RobotConstants.Shoot.RPM_FILTER =
-                    Math.max(0, Math.min(0.95, RobotConstants.Shoot.RPM_FILTER + dir * STEPS[2])); break;
+            case 0: RobotConstants.Shoot.KV = Math.max(0, RobotConstants.Shoot.KV + dir * 0.000002); break;
+            case 1: RobotConstants.Shoot.KP = Math.max(0, RobotConstants.Shoot.KP + dir * 0.00002); break;
+            case 2: RobotConstants.Shoot.RPM_FILTER =
+                    Math.max(0, Math.min(0.95, RobotConstants.Shoot.RPM_FILTER + dir * 0.05)); break;
+            case 3: rpmStepIdx = Math.max(0, Math.min(RPM_STEPS.length - 1, rpmStepIdx + dir)); break;
+            case 4: RobotConstants.Feed.WAIT_FOR_RECOVERY = !RobotConstants.Feed.WAIT_FOR_RECOVERY; break;
+            case 5: RobotConstants.Feed.TRANSFER_POWER =
+                    Math.max(0.3, Math.min(1.0, RobotConstants.Feed.TRANSFER_POWER + dir * 0.05)); break;
+            case 6: RobotConstants.Shoot.RECOVERY_BOOST = !RobotConstants.Shoot.RECOVERY_BOOST; break;
+            default: RobotConstants.Shoot.KP_RECOVER =
+                    Math.max(0, RobotConstants.Shoot.KP_RECOVER + dir * 0.0001); break;
         }
     }
 
@@ -254,18 +273,28 @@ public class T22_ShotTuner extends OpMode {
             telemetry.addLine(String.format("  dropped %4.0f rpm, back in %4.0f ms", recDrop[i], recMs[i]));
         }
         telemetry.addData("LAST    ", feeder.getLastBurstEnd());
-        telemetry.addLine("--- PIDF (CIRCLE pick, TRIANGLE up, SQUARE down) ---");
+        telemetry.addLine("--- SETTINGS (CIRCLE pick, TRIANGLE up, SQUARE down) ---");
         String[] vals = {String.format("%.6f", RobotConstants.Shoot.KV),
                 String.format("%.5f", RobotConstants.Shoot.KP),
-                String.format("%.2f per loop", RobotConstants.Shoot.RPM_FILTER)};
+                String.format("%.2f per loop", RobotConstants.Shoot.RPM_FILTER),
+                String.format("%.0f rpm per D-pad press", RPM_STEPS[rpmStepIdx]),
+                RobotConstants.Feed.WAIT_FOR_RECOVERY ? "ACCURATE (waits for wheel)" : "FAST (non-stop)",
+                String.format("%.0f%%", 100 * RobotConstants.Feed.TRANSFER_POWER),
+                RobotConstants.Shoot.RECOVERY_BOOST ? "ON" : "off",
+                String.format("%.4f", RobotConstants.Shoot.KP_RECOVER)};
         for (int i = 0; i < NAMES.length; i++) {
-            telemetry.addLine(String.format("%s %-7s %s", i == sel ? ">>" : "  ", NAMES[i], vals[i]));
+            telemetry.addLine(String.format("%s %-10s %s", i == sel ? ">>" : "  ", NAMES[i], vals[i]));
         }
-        telemetry.addLine("--- RPM TABLE (D-pad UP/DOWN rpm, RIGHT save, LEFT delete) ---");
+        telemetry.addLine(String.format("--- RPM TABLE (D-pad UP/DOWN %.0f rpm, RIGHT save, LEFT delete) ---",
+                RPM_STEPS[rpmStepIdx]));
         telemetry.addLine("  " + ShotTable.describe());
         telemetry.addLine("  paste: RPM_TABLE = " + ShotTable.asJava() + ";");
         telemetry.addLine(String.format("  paste: KV = %.6f; KP = %.5f; RPM_FILTER = %.2f;",
                 RobotConstants.Shoot.KV, RobotConstants.Shoot.KP, RobotConstants.Shoot.RPM_FILTER));
+        telemetry.addLine(String.format("  paste: %s, feed %.0f%%, boost %s %.4f",
+                RobotConstants.Feed.WAIT_FOR_RECOVERY ? "ACCURATE" : "FAST",
+                100 * RobotConstants.Feed.TRANSFER_POWER,
+                RobotConstants.Shoot.RECOVERY_BOOST ? "ON" : "off", RobotConstants.Shoot.KP_RECOVER));
         telemetry.addData("INTAKE  ", intakeOn ? "ON (R1)" : "off (R1)");
         if (!note.isEmpty()) telemetry.addLine(">> " + note);
         telemetry.update();
