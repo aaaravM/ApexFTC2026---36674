@@ -42,6 +42,11 @@ public class TipAutoBlue extends TipAuto {
     }
 
     @Override
+    protected double hiveNominalY() {
+        return FIELD - RobotConstants.Hive.NOMINAL_FIELD_Y;
+    }
+
+    @Override
     protected double clearOffsetYIn() {
         return -TipAutoRed.CLEAR_OFFSET_Y_IN;
     }

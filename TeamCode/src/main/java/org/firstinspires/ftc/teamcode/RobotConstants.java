@@ -676,7 +676,20 @@ public final class RobotConstants {
         // 2026-12-08: MEASURED with T13 Stage 2 ceiling test: 2919 rpm peak at 12.9 V, so
         // 90% of that = 2627 (headroom for the speed loop to recover after each ball and for a
         // sagging battery late in a match).
-        public static final double MAX_FLYWHEEL_RPM = 2627.0;
+        // 2026-12-11: 2627 -> 2400, from a MEASURED ceiling to a USABLE one.
+        //
+        // 2627 is real (T13 measured 2919 flat out, times 0.9) but it is not usable: the
+        // feedforward alone needs 0.98 power at 2627, leaving 67 rpm of correction authority
+        // against a per-ball dip of 150-400. So the wheel reaches 2627 once and can never get back
+        // there between balls.
+        //
+        // The number matters because Ballistics uses it as the in-range test. At 2627 the solver
+        // reports a VALID solution for shots the wheel can only make once, the fire gate then
+        // waits forever for isAtSpeed(), and on a sagging battery it never comes -- which looks
+        // like the robot refusing to shoot for no reason. At 2400 the wheel still has ~350 rpm of
+        // authority, and at the 62-degree hood 2400 is about 120 in of range, which is further
+        // than the arrival angle is any good at anyway.
+        public static final double MAX_FLYWHEEL_RPM = 2400.0;
 
         /**
          * Ramp the commanded RPM rather than stepping it. A step draws close to the motor's 9.2 A
@@ -748,10 +761,15 @@ public final class RobotConstants {
          * A flywheel drop this many RPM below target counts as one ball going through, and ends
          * the feed burst. 150 is the team's own number (Shoot4Auto DIP_RPM).
          */
-        public static final double DIP_RPM = 150;
+        // ---- These four were all tuned at 2350-2450 rpm; the 62-degree hood shoots at
+        // ---- 1600-2200, so they are rescaled by the same ratio (about 0.69). CONFIRM WITH T17
+        // ---- OR T22 at the real shooting speed: DIP_RPM in particular decides whether a ball is
+        // ---- counted at all, and if it is too high the volley never counts its 4 balls and runs
+        // ---- on the NO_BALL_MS timeout instead, while too low counts encoder noise as balls.
+        public static final double DIP_RPM = 100;      // was 150 at 2400 rpm
 
         /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
-        public static final double REARM_RPM = 60;
+        public static final double REARM_RPM = 40;     // was 60 at 2400 rpm
 
         /** One-click volley: how many balls one RT press fires (the robot holds 4). */
         public static final int VOLLEY_BALLS = 4;
@@ -800,8 +818,8 @@ public final class RobotConstants {
          * gently instead of slamming them into the flywheel. Not final: tune it in T20.
          */
         public static double TRANSFER_WITH_INTAKE_POWER = 0.40;   // team picked 40% in T20, 2026-12-09
-        public static final double PAUSE_RPM = 80;
-        public static final double RESUME_RPM = 40;
+        public static final double PAUSE_RPM = 55;     // was 80 at 2400 rpm
+        public static final double RESUME_RPM = 30;    // was 40 at 2400 rpm
         public static final double RECOVER_MAX_MS = 400;
 
         /** Feeding this long with no ball going through = robot empty, volley over. */

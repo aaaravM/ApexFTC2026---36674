@@ -109,6 +109,13 @@ public abstract class TipAuto extends OpMode {
     protected abstract double clearOffsetYIn();
 
     /**
+     * Field Y of THIS alliance's HIVE, inches. Used only to point the turret roughly the right way
+     * during init and to centre the search sweep, so a few inches out costs a little slew.
+     * Defaults to the RED value; blue overrides it.
+     */
+    protected double hiveNominalY() { return RobotConstants.Hive.NOMINAL_FIELD_Y; }
+
+    /**
      * Clear of the HIVE footprint and across the LEAVE line.
      *
      * <p>DERIVED from {@link #startPose()} rather than written as its own field coordinate, and
@@ -142,8 +149,14 @@ public abstract class TipAuto extends OpMode {
     // Budget. Tunable, but the sum must stay under 30 s with margin.
     // ==============================================================================================
 
-    /** Hard ceiling on the shoot phase. Expires -> skip to leaving and parking. */
+    /** Hard ceiling on the shoot phase. Expires -> skip straight to parking. */
     public static double SHOOT_BUDGET_MS = 11000;
+
+    /**
+     * Flywheel speed held during init, rpm. The auto knows where it shoots from, so unlike TeleOp
+     * it need not guess: 43 in at the 62-degree hood is 1642 rpm.
+     */
+    public static double PRE_SPIN_RPM = 1650;
 
     /** Hard ceiling on each drive. */
     public static double DRIVE_BUDGET_MS = 6500;
@@ -211,8 +224,12 @@ public abstract class TipAuto extends OpMode {
         // Pre-aim open loop at where the HIVE is before anyone has tipped it, so the turret is
         // roughly there before vision has to find it. Vision takes over the moment it sees a
         // cluster; this only saves the slew.
+        // hiveNominalY(), not the raw constant: Hive.NOMINAL_FIELD_Y is the RED HIVE's Y and
+        // blue's mirrors about the field centre line, so for blue the constant pre-aimed the
+        // turret at the OPPONENT's HIVE -- about 65 degrees wrong, and the search then had to find
+        // the right one having been sent the wrong way first.
         double dx = RobotConstants.Hive.NOMINAL_FIELD_X - startPose().x();
-        double dy = RobotConstants.Hive.NOMINAL_FIELD_Y - startPose().y();
+        double dy = hiveNominalY() - startPose().y();
         turret.setTargetFieldAngleRad(Math.atan2(dy, dx), startPose().heading());
 
         // Centre the search sweep on that pre-aim, so if the HIVE is not in frame at START the
@@ -224,6 +241,21 @@ public abstract class TipAuto extends OpMode {
         // the hopper before anything has moved. Saying so lets the flywheel spin to the right
         // speed during init instead of waiting for a reading after START.
         aim.setAssumedBall(BallType.POLLEN);
+
+        // SPIN UP AND PRE-AIM DURING INIT, BUT DO NOT HUNT.
+        //
+        // Init is unlimited, and with searching enabled a turret that cannot see the HIVE sweeps
+        // its whole 419-degree travel for as long as the drivers take to set up. That throws away
+        // the open-loop pre-aim computed just above AND runs the dead-reckoned angle estimate
+        // through hundreds of degrees of travel before the match has even started -- on an axis
+        // with no position sensor. Re-enabled in start().
+        aim.setSearchEnabled(false);
+
+        // The shot is taken from the clear pose now, about 43 in out, which wants ~1640 rpm. The
+        // auto knows that, unlike TeleOp, so it does not have to guess -- and the shooter cannot
+        // brake, so starting ABOVE the needed speed means waiting for it to coast down.
+        aim.setPreSpinRpm(PRE_SPIN_RPM);
+
         aim.setAimingEnabled(true);
 
         telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
@@ -277,17 +309,44 @@ public abstract class TipAuto extends OpMode {
     // The routine
     // ==============================================================================================
 
+    /**
+     * LEAVE, then shoot from there, then park.
+     *
+     * <h2>Why the shot is NOT taken from the start pose (changed 2026-12-11)</h2>
+     * The 62-degree hood cannot reach the CELL from the start pose, and no RPM fixes it. The
+     * upward CELL's aim point is about 26 in above the muzzle, and from the start pose the HIVE
+     * is only <b>23.2 in</b> of floor distance away -- so the ball is <b>still climbing, about 21
+     * degrees above horizontal</b>, when it gets there. The CELL is a 12 in deep slot whose tube
+     * axis wants the ball arriving roughly 30 degrees <i>descending</i>. It cannot go in. The RPM
+     * was never the problem: 1561 rpm is comfortably inside range.
+     *
+     * <p>From the clear pose it is <b>43.1 in</b> away, the ball arrives <b>34 degrees
+     * descending</b> -- 4 degrees off the tube axis -- and it needs 1642 rpm. That is a good shot.
+     *
+     * <p>Reordering costs nothing: these are exactly the same two drive paths, resequenced. And it
+     * is better in two further ways. LEAVE's 3 points are banked BEFORE the shoot phase can eat
+     * the clock, and G409 -- do not catch an element released by a tipping HIVE -- is easier to
+     * satisfy when the robot is already clear before the POLLEN go in.
+     *
+     * <p>Confirm on the field that the clear pose still has line of sight to the CELL. It is 22 in
+     * along field Y from the start pose, so the turret comes round by about 25 degrees, which is
+     * well inside its travel and inside the search arc.
+     */
     private Command routine() {
         return sequential(
-                label("1 shoot all 4"),
+                label("1 clear the HIVE and LEAVE"),
+                drive(startPose(), clearPose()),
+
+                label("2 shoot all 4 from the clear pose"),
                 // race: whichever finishes first ends the phase. The volley normally wins; the
                 // timer wins if vision never acquires or the flywheel never settles, and then the
-                // robot still gets out and parks instead of standing still for 30 seconds.
+                // robot still parks instead of standing still for the rest of the match. LEAVE is
+                // already banked by this point, which is the main reason it moved up.
                 //
-                // ONE volley, chosen by the team on 2026-12-07: single-ball bursts sent two balls
-                // at a time on this robot, while a continuous feed emptied all 4 in 0.9 s in T17.
-                // The aim gate is checked ONCE, before the first ball; the turret holds still and
-                // the flywheel recovers on its own for the second of shooting that follows.
+                // ACCURATE volleys (Feed.WAIT_FOR_RECOVERY, true since 2026-12-11) mean each ball
+                // waits for the wheel to come back to speed, so this phase is slower than the
+                // 0.9 s of the old non-stop feed -- but every ball leaves at the right speed, and
+                // only 3 of the 4 have to go in to tip the HIVE.
                 race(
                         sequential(
                                 feeder.resetCountCommand(),
@@ -296,11 +355,6 @@ public abstract class TipAuto extends OpMode {
                                 waitUntil(() -> !feeder.isVolleyActive())),
                         waitMs(SHOOT_BUDGET_MS)),
                 instant(feeder::cancelQueued),   // stops the feed if the timer won mid-volley
-
-                label("2 clear the HIVE and LEAVE"),
-                // G409: do not be under the HIVE catching what it just dumped. This also crosses
-                // the LEAVE line, so the move earns 3 points on its way to earning 5.
-                drive(startPose(), clearPose()),
 
                 label("3 park"),
                 drive(clearPose(), parkPose()),
@@ -335,6 +389,7 @@ public abstract class TipAuto extends OpMode {
     }
 
     private void parkEverything() {
+        follower.stop();               // else Pedro keeps driving the last path after DONE
         feeder.stopTransfer();
         feeder.cancelQueued();
         aim.setAimingEnabled(false);
@@ -348,6 +403,8 @@ public abstract class TipAuto extends OpMode {
 
     @Override
     public void start() {
+        // Hunting was disabled for init (see init()); the match needs it.
+        aim.setSearchEnabled(true);
         startNano = System.nanoTime();
         started = true;
         schedule(routine());
