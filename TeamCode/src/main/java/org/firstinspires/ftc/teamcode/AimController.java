@@ -466,15 +466,17 @@ public class AimController {
     /** Flywheel speed to hold before the HIVE has been seen. 0 = stay stopped until then. */
     public void setPreSpinRpm(double rpm) { preSpinRpm = rpm; }
 
-    /** All five gates. Feed a ball only when this is true. */
     /**
      * Everything that must be true before a ball is released.
      *
-     * <p>{@code isSightingLive()} is in here deliberately: {@code hasTarget()} stays true for
-     * {@code Hive.MAX_ESTIMATE_AGE_SEC} on a remembered estimate, so without this a volley could
-     * be fired on an aim the camera has not confirmed for over a second -- the turret reporting
-     * "on target" against a dead-reckoned number. If the drivers report that it has stopped
-     * firing, THIS is the gate to relax first.
+     * <p>{@code hasFirableTarget()} is the gate that decides whether a remembered target is still
+     * good enough to shoot at: LIVE always is, MEMORY is while the odometry drift accumulated
+     * since the last sighting is inside the range-dependent budget, and MEMORY_STALE is not. That
+     * replaced a bare 1.5-second clock, which for a target that does not move was measuring the
+     * wrong thing entirely.
+     *
+     * <p>If the drivers report that it has stopped firing, the gates to look at first are this one
+     * and {@code turret.isOnTarget()} -- the aim band was tightened to 1 degree on 2026-12-11.
      */
     public boolean isReadyToFire() {
         return aimingEnabled
@@ -514,10 +516,6 @@ public class AimController {
         }
         if (!solution.valid) return "NO SOLUTION: " + solution.failReason;
         if (!turret.isOnTarget()) return String.format("TURRET %+.1f deg", turret.getErrorDeg());
-        if (!hiveTracker.isSightingLive()) {
-            return String.format("AIM NOT CONFIRMED: camera %.2fs stale",
-                    hiveTracker.getEstimateAgeSec());
-        }
         if (!shooter.isAtSpeed()) {
             // Say WHY it is not at speed when the shooter knows. "SPINNING" forever and "jammed"
             // or "the second flywheel is wired backwards" look identical otherwise, and in an
