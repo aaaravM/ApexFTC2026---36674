@@ -386,10 +386,29 @@ public final class RobotConstants {
          * <p>Before overriding these at all, print {@code getPIDFCoefficients(RUN_USING_ENCODER)} --
          * the SDK ships tuned PIDF defaults for goBILDA motor types and they may beat these.
          */
-        public static final double FLYWHEEL_P = 1.17;   // 0.1 * F
-        public static final double FLYWHEEL_I = 0.0;
-        public static final double FLYWHEEL_D = 0.0;
-        public static final double FLYWHEEL_F = 11.70;  // 32767 / 2800
+        // ==========================================================================================
+        //  !!  THESE FOUR REACH NO MATCH.  READ THIS BEFORE TUNING THEM.  !!
+        //
+        //  There are TWO flywheel controllers in this repo and only one of them runs in a match:
+        //
+        //    * The LIVE one is Shooter.java, used by APEX TeleOp, TeleOp Basic, TIP AUTO, T19,
+        //      T22 and everything else that matters. It runs the motors in RUN_WITHOUT_ENCODER
+        //      and closes the loop itself with KS / KV / KP below. It never reads these four.
+        //
+        //    * These four are read by EXACTLY ONE file: T7_IntakeTransferShooterTest, which puts
+        //      the motor in RUN_USING_ENCODER and hands them to the SDK's own velocity PIDF.
+        //      That is a different controller on a different scale with different units.
+        //
+        //  So tuning "the flywheel PID" in T7 changes nothing a match ever sees, and a number
+        //  that looks good there will not transfer. TUNE KS / KV / KP, with T19 or T22.
+        //
+        //  Kept rather than deleted because T7 still works on its own terms, and because the
+        //  derivation below is correct for the controller it belongs to.
+        // ==========================================================================================
+        public static final double FLYWHEEL_P = 1.17;   // T7 ONLY. 0.1 * F
+        public static final double FLYWHEEL_I = 0.0;    // T7 ONLY
+        public static final double FLYWHEEL_D = 0.0;    // T7 ONLY
+        public static final double FLYWHEEL_F = 11.70;  // T7 ONLY. 32767 / 2800
 
         /**
          * Flywheel is "ready" when within this many RPM of target for READY_STABLE_SEC.
@@ -838,14 +857,23 @@ public final class RobotConstants {
          */
         public static double KP_RATE = 2.5;
 
-        /** Fastest the turret is asked to turn while AIMING (deg/s 90, as in TurretAutoAim). */
-        public static final double AIM_MAX_RATE_RAD_S = Math.toRadians(90);
+        /**
+         * Fastest the turret is asked to turn while AIMING.
+         *
+         * <p>2026-12-11: 90 -> 60 deg/s. 90 was above what the ring can do at all (the ceiling is
+         * ~92 deg/s no-load, less loaded), so it never clipped anything and the real limit was
+         * MAX_POWER. 60 is a deliberate choice rather than a leftover: the camera rides the turret
+         * and a fast slew smears the tags, which is the one thing that loses the lock. Big moves
+         * are the FLIP and SEARCH paths' job, and they have their own caps.
+         */
+        public static final double AIM_MAX_RATE_RAD_S = Math.toRadians(60);
 
         /**
          * Hysteresis: the turret stops once within {@link #TOLERANCE_RAD} and only moves again past
          * this. Kills twitching on camera noise. 3 deg, as TurretAutoAim's angle hold used.
          */
-        public static double RESUME_RAD = Math.toRadians(3.0);   // not final: T23 tunes it
+        // 2026-12-11: 3.0 -> 2.0 deg, keeping 2x TOLERANCE of hysteresis.
+        public static double RESUME_RAD = Math.toRadians(2.0);   // not final: T23 tunes it
 
         /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
         public static final double RAMP_PER_LOOP = 0.08;
@@ -900,7 +928,11 @@ public final class RobotConstants {
         public static final double MIN_RATE_RAD_S = Math.toRadians(2.0);
 
         /** Considered "on target" within this angular error, and the P term's deadzone. */
-        public static double TOLERANCE_RAD = Math.toRadians(1.5);   // not final: T23 tunes it
+        // 2026-12-11: 1.5 -> 1.0 deg. The loop parks wherever this band puts it, so the band IS
+        // the residual aim error: simulated tail error fell from 1.24 deg to 0.84 deg. Affordable
+        // only now that MAX_POWER lets the turret actually reach the band instead of crawling at
+        // the KS floor.
+        public static double TOLERANCE_RAD = Math.toRadians(1.0);   // not final: T23 tunes it
 
         /**
          * Output clamp. <b>0.3 is the bring-up value and it is deliberate</b> -- the accepted
@@ -911,7 +943,21 @@ public final class RobotConstants {
          * <p>Not final: T18 changes it live (GP2 Back = turret tune page). The live value is lost
          * when the app restarts -- write the number you like here.
          */
-        public static double MAX_POWER = 0.3;
+        // 2026-12-11: 0.3 -> 0.85.
+        //
+        // 0.3 power is a REAL rate of 18 deg/s, and that 18 deg/s has to pay for two things at
+        // once: the aim correction, and cancelling the chassis's own rotation (the `rate +=
+        // -headingVelRad` feedforward). Cancelling a chassis turn of just 16 deg/s already uses
+        // all of it -- so turning the robot faster than a slow walk left nothing for aiming and
+        // the turret fell behind and lost the tags. That is the "loses lock while driving".
+        //
+        // It also strangled the search sweep: SCAN_RATE_RAD_S asks for 45 deg/s, and 0.3 can only
+        // deliver 18, so every acquisition took 2.5x as long as intended.
+        //
+        // 0.85 leaves a little below full travel for the ramp to work in. Simulated against true
+        // ring rates from 1.0 to 2.3 rad/s it settles a 25 deg step in 0.7-2.0 s with no power
+        // reversals, where 0.3 took 1.1-2.6 s and dithered at the slow end.
+        public static double MAX_POWER = 0.85;
 
         /**
          * AIM OFFSET by distance, measured with T23: {camera-to-tags inches, degrees}. + = aim more
