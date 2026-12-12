@@ -93,9 +93,19 @@ Press **START**.
 
 | | |
 |---|---|
-| **0–11 s** | Wait until the solution, turret, flywheel and target estimate all agree, then fire **all 4 POLLEN in one ~1 s volley** (intake + transfer non-stop, the team's choice on 2026-12-07) |
-| **then** | Strafe clear of the HIVE and across the LEAVE line (G409: do not catch what the tipped CELL dumps) |
-| **last** | Park |
+| **first** | Strafe 22 in clear of the HIVE and across the **LEAVE** line — 3 points banked before anything can go wrong |
+| **then** | Wait until the solution, turret, flywheel and target all agree, then fire **4 POLLEN**, each one waiting for the wheel to come back to speed |
+| **last** | **Park** back on the start pose |
+
+**The shot moved to after the LEAVE on 2026-12-11, and this is why.** The CELL's aim point is
+about 26 in above the muzzle, and from the start pose the HIVE is only **23.2 in** of floor
+distance away — so at the 62° hood the ball is **still climbing, about 21° above horizontal**, when
+it arrives. The CELL is a 12 in deep slot whose tube axis wants the ball arriving ~30°
+*descending*. It could not go in at any RPM.
+
+From the clear pose the HIVE is **43.1 in** away, the ball arrives **34° descending** (4° off the
+tube axis) and needs 1642 rpm. Same two drive paths, just resequenced — and it also satisfies G409
+more easily, since the robot is already clear before the POLLEN go in.
 
 **Balls score zero in autonomous.** The AUTO column is HIVE TIP 20, PARK 5, LEAVE 3 — and nothing
 else. 28 is the per-robot maximum.

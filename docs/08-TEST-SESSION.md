@@ -211,6 +211,14 @@ touching its **4 pre-loaded POLLEN**, front ball just short of the flywheel.
 Pick `TIP AUTO (Red)` or `TIP AUTO (Blue)`, press **INIT**, and read the four-item checklist.
 Init is unlimited — fix anything wrong *here*, not after START.
 
+**It LEAVES first now, then shoots, then parks.** Do not be surprised when it drives before it
+fires. At the 62° hood it cannot score from the start pose at all — only 23 in out, the ball is
+still climbing when it reaches the CELL — so it strafes to 43 in first, where the ball arrives 34°
+descending. The LEAVE points are banked before the shoot phase can eat the clock.
+
+**Watch for:** does the turret still see the HIVE from the clear pose? It has to come round about
+25°, which is well inside its travel, but confirm it on the `HIVE` line before trusting the auto.
+
 Balls score **zero** in auto. The points are **HIVE TIP 20, PARK 5, LEAVE 3** = 28, and the shots
 only matter because 3 POLLEN into the 3 already-staged NECTAR is what tips the HIVE.
 
