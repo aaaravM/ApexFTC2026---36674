@@ -113,6 +113,129 @@ public class MecanumDrive {
 
     public void stop() { driveRobotCentric(0, 0, 0); }
 
+    // =============================================================================================
+    // Heading hold
+    // =============================================================================================
+
+    private boolean holdArmed;
+    private double holdTargetRad, holdI;
+    private long lastHoldNano, lastTranslateNano;
+    private boolean holdHealthy = true;
+
+    /** Forget any held heading and clear the integrator. Call from start(). */
+    public void resetHeadingHold() {
+        holdArmed = false;
+        holdI = 0;
+        lastHoldNano = 0;
+        lastTranslateNano = 0;
+    }
+
+    /** True while the hold owns the yaw axis. */
+    public boolean isHoldingHeading() { return holdArmed; }
+
+    /** The heading being held, radians, or NaN when not holding. */
+    public double getHoldTargetRad() { return holdArmed ? holdTargetRad : Double.NaN; }
+
+    /** False once the caller has reported the pose source unusable. */
+    public boolean isHoldHealthy() { return holdHealthy; }
+
+    /**
+     * One line of driver-facing text for what the hold is doing, and why if it is doing nothing.
+     *
+     * <p>The three "not holding" cases are kept distinct on purpose. A dead Pinpoint disables the
+     * hold silently, and that is precisely the state a driver needs to be told about -- the robot
+     * goes back to veering and nothing else on the screen says so.
+     */
+    public String getHoldText(double headingRad) {
+        if (!holdHealthy) return "OFF -- PINPOINT FAULT (driving open loop, expect veer)";
+        if (!holdArmed) return "off (driver turning, or parked)";
+        return String.format("%+6.1f deg  err %+5.1f deg",
+                Math.toDegrees(holdTargetRad),
+                Math.toDegrees(Ballistics.wrapRad(holdTargetRad - headingRad)));
+    }
+
+    /**
+     * The yaw command, holding the heading whenever the driver's turn stick is released.
+     *
+     * <p>Feed the result to {@link #driveRobotCentric} or {@link #driveFieldCentric} IN PLACE OF
+     * the turn stick. It belongs in both modes, because the veer happens inside
+     * {@code driveRobotCentric} and both modes funnel through it.
+     *
+     * @param turnStick     the SHAPED turn stick -- exactly 0 inside the deadband
+     * @param turnScale     slow-mode scale, applied to the driver's turn only, never to the hold
+     * @param headingRad    the RAW Pinpoint heading, not the field-centric relative one: the held
+     *                      target has to survive a press of the field-forward reset, and it does
+     *                      only if both live in the same frame
+     * @param headingVelRad measured yaw rate, rad/s CCW
+     * @param translating   true when the driver is asking for any translation
+     * @param poseHealthy   false if the pose source is unusable; the stick is then passed through
+     */
+    public double headingHoldYaw(double turnStick, double turnScale,
+                                 double headingRad, double headingVelRad,
+                                 boolean translating, boolean poseHealthy) {
+        holdHealthy = poseHealthy;
+        if (!poseHealthy) {
+            // Never servo on a dead sensor. Hand the axis back to the driver.
+            resetHeadingHold();
+            holdHealthy = false;
+            return turnStick * turnScale;
+        }
+
+        long now = System.nanoTime();
+        double dt = (lastHoldNano == 0) ? 0 : (now - lastHoldNano) / 1e9;
+        lastHoldNano = now;
+        if (dt > 0.25) dt = 0;          // a stalled loop must not take one giant integral step
+        if (translating) lastTranslateNano = now;
+
+        // 1. THE DRIVER IS TURNING. His stick wins outright, and the integrator is cleared: a
+        //    bias learnt before the turn is not valid after it.
+        if (turnStick != 0) {
+            holdArmed = false;
+            holdI = 0;
+            return turnStick * turnScale;
+        }
+
+        // 2. NOBODY IS DRIVING. Do not servo a parked robot. BRAKE already holds it, and a live
+        //    heading loop on a stationary robot is mystery motion plus wasted current -- and yaw
+        //    the turret has to cancel while the gunner is lining up a shot.
+        boolean driving = translating || (lastTranslateNano != 0
+                && now - lastTranslateNano < (long) (RobotConstants.Drive.HOLD_GRACE_SEC * 1e9));
+        if (!driving) {
+            holdArmed = false;
+            holdI = 0;
+            return 0;
+        }
+
+        // 3. RELEASED MID-TURN. Do NOT latch the heading here -- that is the snap-back everyone
+        //    hates. Wait for the spin to decay and latch wherever the robot actually ends up.
+        if (!holdArmed) {
+            if (Math.abs(headingVelRad) > RobotConstants.Drive.HOLD_CAPTURE_RATE_RAD_S) {
+                return Range.clip(-RobotConstants.Drive.HOLD_BRAKE_KD * headingVelRad,
+                        -RobotConstants.Drive.HOLD_MAX, RobotConstants.Drive.HOLD_MAX);
+            }
+            holdTargetRad = headingRad;
+            holdI = 0;
+            holdArmed = true;
+        }
+
+        // 4. HOLDING.
+        double error = Ballistics.wrapRad(holdTargetRad - headingRad);
+
+        // SHOVED OR PINNED: stop fighting and adopt the new heading, so the robot never pushes
+        // back for the length of a contact and never spins back when the contact ends.
+        if (Math.abs(error) > RobotConstants.Drive.HOLD_BAIL_RAD) {
+            holdTargetRad = headingRad;
+            holdI = 0;
+            return 0;
+        }
+
+        holdI = Range.clip(holdI + RobotConstants.Drive.HOLD_KI * error * dt,
+                -RobotConstants.Drive.HOLD_I_MAX, RobotConstants.Drive.HOLD_I_MAX);
+        double yaw = RobotConstants.Drive.HOLD_KP * error + holdI
+                - RobotConstants.Drive.HOLD_KD * headingVelRad;
+        return Range.clip(yaw, -RobotConstants.Drive.HOLD_MAX, RobotConstants.Drive.HOLD_MAX);
+    }
+
     /**
      * Deadband, then the response curve {@link RobotConstants.Drive#STICK_CURVE}.
      *

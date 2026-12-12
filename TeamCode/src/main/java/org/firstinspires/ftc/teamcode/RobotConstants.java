@@ -204,7 +204,16 @@ public final class RobotConstants {
         public static final boolean REVERSE_BACK_RIGHT  = false;
 
         /** Deadband on the joysticks, to stop drift from a worn gamepad. */
-        public static final double STICK_DEADBAND = 0.05;
+        // 2026-12-11: 0.05 -> 0.08, and this is a PREREQUISITE for the heading hold below, not a
+        // separate nicety. The hold only owns the yaw axis while the turn stick reads exactly
+        // zero; a controller resting at 0.06 therefore DISARMS the hold permanently and the robot
+        // keeps veering with a hold that looks enabled. 0.05 is also the odd one out in this repo
+        // -- the gunner's manual turret deadbands at 0.15 and the turret tests at 0.10.
+        //
+        // shapeStick RESCALES, so nothing is lost: output still starts at 0 right at the edge and
+        // still reaches 1 at full stick. Run T21 and read the resting stick values; if either pad
+        // rests above 0.08, raise this rather than wondering why the hold never engages.
+        public static final double STICK_DEADBAND = 0.08;
 
         /**
          * SLOW MODE speed, 0..1 (0.55 = 55% of full speed). Not final: the driver changes it
@@ -220,8 +229,88 @@ public final class RobotConstants {
         public static double STICK_CURVE = 1.5;
 
         /** P gain for the "snap to heading" helper, in power per radian of error. TUNE ME. */
+        // These two belong to driveFieldCentricWithHeadingLock, a POINT-TURN-TO-HEADING helper
+        // with no call sites anywhere in the repo. They are NOT the heading-hold gains: a hold
+        // needs a lower gain plus a rate term, a point turn needs a higher gain plus a static
+        // feedforward, and one pair of numbers cannot be both. The hold uses HOLD_* below.
         public static final double HEADING_LOCK_KP = 1.2;
         public static final double HEADING_LOCK_MAX = 0.5;
+
+        // ---- HEADING HOLD -------------------------------------------------------------------
+        //
+        // Why the robot does not drive straight: the yaw axis is fully open loop. Four
+        // independent setPower calls in RUN_WITHOUT_ENCODER, so motor-to-motor variation, unequal
+        // wheel preload and -- on this robot specifically -- the left half of the drivetrain
+        // living on the Expansion Hub while the right half is on the Control Hub all push the
+        // heading around with nothing watching. setPower is a duty cycle, not a voltage, so the
+        // two sides see different motor volts under load.
+        //
+        // The mixing matrix and the four REVERSE_* flags are NOT the problem; they are byte-for-
+        // byte the SDK's own reference and self-consistent with +X forward / +Y left / +yaw CCW.
+        // Do not go looking for a sign error -- and in particular do not flip a REVERSE_* flag,
+        // because pedro/PedroConstants.java reads the same four booleans, so chasing a TeleOp
+        // veer that way silently re-signs the 30-second autonomous too.
+        //
+        // The fix is to close the loop on the Pinpoint whenever the driver is not turning.
+
+        /** Proportional gain, yaw units per radian of heading error. */
+        public static double HOLD_KP = 0.60;
+
+        /**
+         * Rate term. Usable here, unlike on the turret, because the Pinpoint reports a MEASURED
+         * heading rate rather than a differentiated position -- there is no staircase to amplify.
+         */
+        public static double HOLD_KD = 0.10;
+
+        /** Integral, to absorb the steady asymmetry that causes the veer in the first place. */
+        public static double HOLD_KI = 0.60;
+
+        /** Integral clamp. Small: it only has to cancel a few percent of drivetrain mismatch. */
+        public static double HOLD_I_MAX = 0.06;
+
+        /**
+         * Total authority of the hold. <b>0.10, not 0.25, and the reason is the turret.</b>
+         *
+         * <p>The turret cancels chassis rotation through {@code rate += -headingVelRad}, and its
+         * whole budget is about 78 deg/s of which the aim term may already claim 60. A hold
+         * clamped at 0.25 can inject up to 63 deg/s of yaw the driver never asked for -- more
+         * than the turret has left -- and the turret clips the SUM, so what gets sacrificed is the
+         * aim correction. Every hold transient would then either block a volley (isReadyToFire
+         * needs the turret inside 1 deg) or spoil one.
+         *
+         * <p>0.10 is 25 deg/s: still 4x the worst veer it has to reject and 4x the steady-state
+         * correction it needs, so it loses nothing it is actually for.
+         */
+        public static double HOLD_MAX = 0.10;
+
+        /**
+         * Rate damping applied after the driver releases mid-turn, before the hold latches.
+         *
+         * <p><b>Zero on purpose.</b> That branch fires at exactly the moment the driver lets go
+         * so the gunner can shoot, so any yaw it adds lands on the turret during the shot. The
+         * motors are already in BRAKE, which decays the spin on its own; the hold simply waits for
+         * {@link #HOLD_CAPTURE_RATE_RAD_S} and latches wherever the robot actually stopped.
+         */
+        public static double HOLD_BRAKE_KD = 0.0;
+
+        /**
+         * The hold latches once the measured yaw rate falls below this, NOT at the instant the
+         * stick is released. Latching on release would capture the heading mid-spin and then
+         * snap the robot back to it -- the classic heading-hold complaint.
+         */
+        public static final double HOLD_CAPTURE_RATE_RAD_S = Math.toRadians(25);
+
+        /**
+         * Past this much error the hold gives up and adopts the current heading.
+         *
+         * <p>This is the "shoved by another robot" case. Without it the robot pushes back at full
+         * authority for as long as the contact lasts and then spins back when the opponent moves
+         * away -- which is worse than not holding at all.
+         */
+        public static final double HOLD_BAIL_RAD = Math.toRadians(30);
+
+        /** Keep holding this long after the driver stops translating, then release. */
+        public static final double HOLD_GRACE_SEC = 0.25;
 
         // ---- Drivetrain geometry, from the actual hardware ----------------------------------
         // 4x goBILDA 5203-2402-0019 (19.2:1, 312 RPM) on goBILDA 104 mm mecanum wheels.

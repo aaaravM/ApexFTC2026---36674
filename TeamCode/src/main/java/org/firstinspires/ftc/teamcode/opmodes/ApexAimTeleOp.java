@@ -161,6 +161,7 @@ public class ApexAimTeleOp extends OpMode {
         lastLoopNano = System.nanoTime();
         windowStartNano = lastLoopNano;
         fieldForwardRad = odometry.getHeadingRad();
+        drive.resetHeadingHold();
     }
 
     @Override
@@ -236,11 +237,20 @@ public class ApexAimTeleOp extends OpMode {
         double left    = MecanumDrive.shapeStick(-gamepad1.left_stick_x);
         double turn    = MecanumDrive.shapeStick(-gamepad1.right_stick_x);
         double scale   = slowMode ? RobotConstants.Drive.SLOW_MODE_SCALE : 1.0;
+
+        // YAW NO LONGER COMES STRAIGHT FROM THE STICK. With the turn stick released the heading
+        // hold owns the axis and keeps the robot pointed where the driver left it; the moment he
+        // touches the stick it hands the axis straight back. This is the fix for "it doesn't move
+        // straight when we move it straight" -- the yaw axis was entirely open loop.
+        double yaw = drive.headingHoldYaw(turn, scale,
+                odometry.getHeadingRad(), odometry.getHeadingVelRad(),
+                forward != 0 || left != 0, odometry.isHealthy());
+
         if (fieldCentric) {
-            drive.driveFieldCentric(forward * scale, left * scale, turn * scale,
+            drive.driveFieldCentric(forward * scale, left * scale, yaw,
                     Ballistics.wrapRad(odometry.getHeadingRad() - fieldForwardRad));
         } else {
-            drive.driveRobotCentric(forward * scale, left * scale, turn * scale);
+            drive.driveRobotCentric(forward * scale, left * scale, yaw);
         }
 
         // ---- Intake: RT click = IN on/off, LT click = OUT on/off ----
@@ -467,6 +477,7 @@ public class ApexAimTeleOp extends OpMode {
         telemetry.addData("INTAKE  ", "%s | transfer %s",
                 feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
                 transferText);
+        telemetry.addData("HOLD    ", drive.getHoldText(odometry.getHeadingRad()));
         telemetry.addData("DRIVE   ", "%s | %s",
                 fieldCentric ? "FIELD-centric" : "robot-centric",
                 slowMode ? String.format("SLOW %.0f%%", 100 * RobotConstants.Drive.SLOW_MODE_SCALE)
