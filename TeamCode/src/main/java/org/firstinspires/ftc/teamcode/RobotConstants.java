@@ -1403,7 +1403,75 @@ public final class RobotConstants {
          * After this long with no sighting we stop trusting the dead-reckoned target estimate.
          * Within this window, odometry carries the aim through the gap.
          */
+        // SUPERSEDED 2026-12-11 by the motion-gated memory below. Kept because other code and
+        // docs still refer to it, and because it is still the right answer to "is this sighting
+        // recent enough to call LIVE".
         public static final double MAX_ESTIMATE_AGE_SEC = 1.5;
+
+        // ---- THE HIVE IS A FIXED STRUCTURE, SO REMEMBER WHERE IT IS ------------------------
+        //
+        // The old rule was a 1.5 s clock: lose sight of the CELL for 1.5 s and hasTarget() went
+        // false, which killed the ballistic solution, the commanded RPM and the fire gate all at
+        // once, and started the turret sweeping. For a FIXED target that is throwing away good
+        // information for no reason.
+        //
+        // The result that makes a long memory defensible: a CONSTANT odometry error cancels
+        // exactly here. The aim is computed as a bearing from the robot to the target, both
+        // expressed in the same odometry frame, so any rigid rotation-plus-translation of that
+        // whole frame leaves the bearing unchanged. Only the error that ACCUMULATES BETWEEN the
+        // last sighting and the shot reaches the aim. So the right gate is not wall-clock age --
+        // it is how far the robot has driven and turned since the latch.
+        //
+        // Hence a drift PROXY rather than a timer. All four coefficients are set pessimistically
+        // and are meant to be measured; getDriftLateralIn() is on the gunner's screen so a wrong
+        // coefficient shows up as "drift 0.3 in" while the shots visibly miss.
+
+        /** A sighting this fresh counts as LIVE. Matched to Turret.VISION_FRESH_SEC. */
+        public static final double LIVE_SEC = 0.35;
+
+        /**
+         * Absolute ceiling on the memory, seconds. A backstop only -- the drift proxy is the real
+         * gate. Long, because for a fixed target time alone is not what invalidates the estimate.
+         */
+        public static final double MEMORY_MAX_SEC = 30.0;
+
+        /** Lateral error, inches, per inch of path driven since the latch (wheel slip, pod slip). */
+        public static final double POS_DRIFT_PER_INCH = 0.020;
+
+        /** Lateral error, inches, per second since the latch, from position noise alone. */
+        public static final double POS_DRIFT_PER_SEC = 0.0;
+
+        /**
+         * Heading error, radians, per radian of NET rotation since the latch.
+         *
+         * <p>NET and signed, not total: a yaw-scale error means measured = (1 + eps) * true, so
+         * turning back and forth CANCELS. Totalling the absolute turn instead would make the proxy
+         * pessimistic by an order of magnitude on a robot that counter-turns, and the memory would
+         * be thrown away constantly for no reason. The path length above is the opposite -- total
+         * and unsigned, because slip does not cancel.
+         */
+        public static final double HEAD_DRIFT_PER_RAD = 0.010;
+
+        /** Heading error, radians per second, from IMU bias on a parked robot (~0.02 deg/s). */
+        public static final double HEAD_DRIFT_PER_SEC = 3.5e-4;
+
+        /**
+         * Half-width of the CELL opening the ball has to fit through, inches, after the ball's own
+         * diameter is taken off: (14 in - 3.6 in NECTAR) / 2.
+         */
+        public static final double CELL_ACCEPTANCE_IN = 5.20;
+
+        /** Share of the acceptance window spent on ballistic scatter (RPM jitter, ball to ball). */
+        public static final double BALLISTIC_SHARE_IN = 3.50;
+
+        /**
+         * Expected drift beyond which the memory is good enough to AIM on but not to FIRE on.
+         *
+         * <p>Firing uses a budget computed per-range instead (see getFireDriftBudgetIn), because
+         * the turret's own angular tolerance costs more inches the further away the CELL is. This
+         * constant is the looser gate: past it, stop aiming on the memory altogether.
+         */
+        public static final double AIM_DRIFT_BUDGET_IN = 24.0;
 
         /**
          * Aim point offset above the cluster origin, inches. The cluster origin is already at the

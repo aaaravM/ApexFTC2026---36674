@@ -11,6 +11,7 @@ import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.Odometry;
+import org.firstinspires.ftc.teamcode.util.Ballistics;
 import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
@@ -74,6 +75,25 @@ public class HiveTracker {
     private static final double CLUSTER_SWITCH_SEC = 1.0;
 
     // Most recent raw sighting, for telemetry.
+    // ---- Motion-gated memory of a FIXED target. See RobotConstants.Hive. ----
+    public enum TargetState {
+        /** Nothing has ever been seen, or the memory has gone past use. */
+        NONE,
+        /** The camera has it right now. */
+        LIVE,
+        /** Not in view, but odometry says the remembered position is still good enough to SHOOT. */
+        MEMORY,
+        /** Still worth pointing at, but too drifted to fire on. Drive closer or re-acquire. */
+        MEMORY_STALE
+    }
+
+    private long latchNano;
+    private double pathSinceLatchIn, netTurnSinceLatchRad;
+    private double lastOdoX, lastOdoY, lastOdoHeading;
+    private boolean odoPrimed;
+    private double rangeToLatchIn;
+    private int sightingsSinceLatch;
+
     private double lastRange, lastBearingDeg, lastElevationDeg;
     private int lastPercentFound;
     private String lastClusterName = "none";
@@ -183,6 +203,13 @@ public class HiveTracker {
 
     public void update(PoseSource odometry, double turretAngleRad, double turretRateRadPerSec) {
         sightingIsNew = false;
+
+        // FIRST, ABOVE EVERY EARLY RETURN. update() returns early in three places -- no cluster
+        // in view, the locked cluster briefly hidden, and the same camera frame seen twice -- and
+        // those are exactly the frames on which the memory is the thing being used. Book-keeping
+        // placed after them would stop accumulating precisely when it matters.
+        accumulateMotion(odometry);
+
         List<AprilTagDetection> detections = aprilTag.getDetections();
         detectionCount = detections.size();
 
@@ -345,15 +372,124 @@ public class HiveTracker {
             targetFieldZ += a * (fieldZ - targetFieldZ);
         }
         lastSightingNano = System.nanoTime();
+
+        // The memory is re-latched here: the drift clock restarts from a confirmed sighting.
+        latchNano = lastSightingNano;
+        pathSinceLatchIn = 0;
+        netTurnSinceLatchRad = 0;
+        sightingsSinceLatch++;
+    }
+
+    /**
+     * Accumulate how far the robot has driven and turned since the last confirmed sighting.
+     *
+     * <p>This is what replaces the old 1.5 s clock. For a target that does not move, wall-clock
+     * age says nothing; what degrades the remembered bearing is odometry error accumulated since
+     * the latch, and that is driven by path length and NET rotation.
+     */
+    private void accumulateMotion(PoseSource odo) {
+        double x = odo.getX(), y = odo.getY(), h = odo.getHeadingRad();
+        if (odoPrimed) {
+            pathSinceLatchIn += Math.hypot(x - lastOdoX, y - lastOdoY);
+            // SIGNED, so counter-turns cancel -- see HEAD_DRIFT_PER_RAD. getHeadingRad() is
+            // wrapped to +/-pi, so the delta has to be unwrapped before it is summed.
+            netTurnSinceLatchRad += Ballistics.wrapRad(h - lastOdoHeading);
+        }
+        lastOdoX = x;
+        lastOdoY = y;
+        lastOdoHeading = h;
+        odoPrimed = true;
+        rangeToLatchIn = hasEstimate ? Math.hypot(targetFieldX - x, targetFieldY - y) : 0;
+    }
+
+    /** Seconds since the last confirmed sighting re-latched the memory. */
+    public double getLatchAgeSec() {
+        return hasEstimate ? (System.nanoTime() - latchNano) / 1e9 : Double.POSITIVE_INFINITY;
+    }
+
+    /** Path driven, inches, since the latch. */
+    public double getPathSinceLatchIn() { return pathSinceLatchIn; }
+
+    /** Net rotation, degrees, since the latch. */
+    public double getNetTurnSinceLatchDeg() { return Math.toDegrees(netTurnSinceLatchRad); }
+
+    /**
+     * How far sideways the ball is expected to miss at the CELL, inches, purely from odometry
+     * error accumulated since the latch. Zero the instant a sighting lands.
+     */
+    public double getDriftLateralIn() {
+        if (!hasEstimate) return Double.POSITIVE_INFINITY;
+        double age = getLatchAgeSec();
+        double posIn = RobotConstants.Hive.POS_DRIFT_PER_INCH * pathSinceLatchIn
+                     + RobotConstants.Hive.POS_DRIFT_PER_SEC * age;
+        double headRad = RobotConstants.Hive.HEAD_DRIFT_PER_RAD * Math.abs(netTurnSinceLatchRad)
+                       + RobotConstants.Hive.HEAD_DRIFT_PER_SEC * age;
+        return posIn + headRad * rangeToLatchIn;
+    }
+
+    /**
+     * Inches of lateral drift that still leave a makeable shot AT THIS RANGE.
+     *
+     * <p>Range-dependent on purpose. The turret's angular tolerance costs more inches the further
+     * the CELL is (R * tan(TOLERANCE_RAD)), so a fixed budget is too generous far away and too
+     * mean up close. The three error sources are added in quadrature against the CELL's acceptance
+     * half-width. A NEGATIVE result means the shot cannot close at this range even with perfect
+     * odometry -- which is itself worth knowing, and is reported as a zero budget.
+     */
+    public double getFireDriftBudgetIn() {
+        double r = rangeToLatchIn > 0 ? rangeToLatchIn : lastRange;
+        double turretShare = r * Math.tan(RobotConstants.Turret.TOLERANCE_RAD);
+        double sq = RobotConstants.Hive.CELL_ACCEPTANCE_IN * RobotConstants.Hive.CELL_ACCEPTANCE_IN
+                - turretShare * turretShare
+                - RobotConstants.Hive.BALLISTIC_SHARE_IN * RobotConstants.Hive.BALLISTIC_SHARE_IN;
+        return sq <= 0 ? 0 : Math.sqrt(sq);
+    }
+
+    /** Which of the four target states is live right now. */
+    public TargetState getState() {
+        if (!hasEstimate) return TargetState.NONE;
+        if (getEstimateAgeSec() <= RobotConstants.Hive.LIVE_SEC) return TargetState.LIVE;
+        if (getLatchAgeSec() > RobotConstants.Hive.MEMORY_MAX_SEC) return TargetState.NONE;
+        double d = getDriftLateralIn();
+        if (d <= getFireDriftBudgetIn()) return TargetState.MEMORY;
+        if (d <= RobotConstants.Hive.AIM_DRIFT_BUDGET_IN) return TargetState.MEMORY_STALE;
+        return TargetState.NONE;
+    }
+
+    /** Worth pointing the turret at and spinning the wheel for. */
+    public boolean hasAimPoint() { return getState() != TargetState.NONE; }
+
+    /** Good enough to release a ball at. */
+    public boolean hasFirableTarget() {
+        TargetState s = getState();
+        return s == TargetState.LIVE || s == TargetState.MEMORY;
+    }
+
+    /** One line for the gunner: which state, and why. */
+    public String getStateText() {
+        switch (getState()) {
+            case LIVE:
+                return String.format("LIVE  %s  %.0f in", lastClusterName, lastRange);
+            case MEMORY:
+                return String.format("MEMORY %.1fs  drift %.1f of %.1f in  (ok to shoot)",
+                        getLatchAgeSec(), getDriftLateralIn(), getFireDriftBudgetIn());
+            case MEMORY_STALE:
+                return String.format("MEMORY DRIFTED %.1f in -- aiming only, drive closer",
+                        getDriftLateralIn());
+            default:
+                return "NO TARGET";
+        }
     }
 
     /**
      * True if we have an estimate recent enough to shoot at. Inside this window the estimate is
      * carried by odometry even with no camera sighting at all.
      */
-    public boolean hasTarget() {
-        return hasEstimate && getEstimateAgeSec() <= RobotConstants.Hive.MAX_ESTIMATE_AGE_SEC;
-    }
+    /**
+     * Kept as the FIRE gate so every existing caller stays safe. New code should say which it
+     * means: {@link #hasAimPoint()} to point and spin up, {@link #hasFirableTarget()} to shoot.
+     */
+    public boolean hasTarget() { return hasFirableTarget(); }
 
     /** Seconds since the last accepted sighting. */
     public double getEstimateAgeSec() {
@@ -392,7 +528,15 @@ public class HiveTracker {
      * Throw away the estimate. Do this when the HIVE tips, or at the start of TeleOp, so a stale
      * pre-tip position cannot drag the aim.
      */
-    public void resetEstimate() { hasEstimate = false; lockedClusterName = null; }
+    public void resetEstimate() {
+        hasEstimate = false;
+        lockedClusterName = null;
+        pathSinceLatchIn = 0;
+        netTurnSinceLatchRad = 0;
+        sightingsSinceLatch = 0;
+    }
+
+    public int getSightingsSinceLatch() { return sightingsSinceLatch; }
 
     /** The cluster currently aimed at, or null. */
     public String getLockedClusterName() { return lockedClusterName; }

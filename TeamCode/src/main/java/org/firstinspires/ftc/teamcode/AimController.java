@@ -127,7 +127,13 @@ public class AimController {
         BallType loaded = ballSorter.getBallType();
         if (loaded != BallType.NONE) assumedBall = loaded;
 
-        if (!hiveTracker.hasTarget()) {
+        // hasAimPoint(), not hasTarget(): the HIVE does not move, so a remembered position is
+        // still worth pointing at and spinning the wheel for long after the camera lost it. Only
+        // the FIRE gate (isReadyToFire) insists on something better. Before this split, one
+        // boolean controlled four unrelated decisions -- compute a solution, drive the turret,
+        // command an RPM and allow a shot -- so a 1.5 s dropout lost all four together and the
+        // turret started sweeping a target that was exactly where it had always been.
+        if (!hiveTracker.hasAimPoint()) {
             solution = new Ballistics.Solution();
             solution.failReason = String.format("no HIVE target (%.1fs stale)",
                     hiveTracker.getEstimateAgeSec());
@@ -478,8 +484,7 @@ public class AimController {
                 && solution.valid
                 && turret.isOnTarget()
                 && shooter.isAtSpeed()
-                && hiveTracker.hasTarget()
-                && hiveTracker.isSightingLive();
+                && hiveTracker.hasFirableTarget();
     }
 
     /**
@@ -488,7 +493,8 @@ public class AimController {
      * swerves mid-volley the next ball waits for the turret instead of flying off.
      */
     public boolean isAimedForShot() {
-        return aimingEnabled && !flipping && hiveTracker.hasTarget() && solution.valid
+        return aimingEnabled && !flipping && !turret.isStalled()
+                && hiveTracker.hasFirableTarget() && solution.valid
                 && turret.isOnTarget();
     }
 
@@ -501,7 +507,11 @@ public class AimController {
         // An unidentified ball has no valid RPM, so firing it is a guaranteed miss that will get
         // blamed on the ballistics rather than on the color sensor.
         if (!assumedBall.canFire()) return "BALL NOT IDENTIFIED -- will not fire";
-        if (!hiveTracker.hasTarget()) return "NO TARGET";
+        if (!hiveTracker.hasAimPoint()) return "NO TARGET";
+        if (!hiveTracker.hasFirableTarget()) {
+            return String.format("MEMORY DRIFTED %.1f in -- aiming only, drive closer",
+                    hiveTracker.getDriftLateralIn());
+        }
         if (!solution.valid) return "NO SOLUTION: " + solution.failReason;
         if (!turret.isOnTarget()) return String.format("TURRET %+.1f deg", turret.getErrorDeg());
         if (!hiveTracker.isSightingLive()) {

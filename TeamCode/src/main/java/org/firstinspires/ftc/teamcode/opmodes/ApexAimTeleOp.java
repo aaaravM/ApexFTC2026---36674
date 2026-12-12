@@ -480,9 +480,12 @@ public class ApexAimTeleOp extends OpMode {
         else                             status = aim.getReadinessText();
         telemetry.addLine(status);
 
-        if (hiveTracker.hasTarget()) {
-            telemetry.addData("HIVE    ", "%s %.0f in  %s", hiveTracker.getLastClusterName(),
-                    hiveTracker.getLastRange(), hiveTracker.isSightingLive() ? "LIVE" : "remembered");
+        if (hiveTracker.hasAimPoint()) {
+            telemetry.addData("HIVE    ", hiveTracker.getStateText());
+            if (hiveTracker.getState() != HiveTracker.TargetState.LIVE) {
+                telemetry.addData("  since ", "%.0f in driven, %+.0f deg turned",
+                        hiveTracker.getPathSinceLatchIn(), hiveTracker.getNetTurnSinceLatchDeg());
+            }
         } else {
             telemetry.addData("HIVE    ", aim.isFlipping() ? "flipping to the far side"
                     : aim.isSearchingFull() ? "searching: full sweep, limit to limit"
