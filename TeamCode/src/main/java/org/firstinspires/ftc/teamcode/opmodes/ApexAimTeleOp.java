@@ -28,28 +28,41 @@ import java.util.List;
 /**
  * APEX MATCH TELEOP -- 2 players, auto-aim turret, shoot on the move.
  *
- * <h2>Gamepad 1 = DRIVER (drive + intake)</h2>
+ * <h2>Button names</h2>
+ * Everything below, and everything on the screen, uses the names PRINTED ON A PS4 PAD, and the
+ * code reads the matching alias field. That is deliberate: this file used to tell the gunner to
+ * press "CROSS (X)" for auto-aim, while {@code gamepad2.x} is the SQUARE button and was bound to
+ * "forget target". Three names for one button and two meanings for "X" is how a driver presses
+ * the wrong thing in a match.
+ *
+ * <h2>Gamepad 1 = DRIVER (drives everywhere, runs the intake)</h2>
  * <pre>
  *   Left stick      drive / strafe          Right stick   turn
- *   RT  (click)     intake IN   on/off      LT (click)    intake OUT (reverse) on/off
- *   RB  (click)     transfer    on/off      LB (hold)     transfer backward (un-jam)
- *   Y   (click)     SLOW MODE   on/off      D-pad up/dn   slow-mode speed +/- 5%
- *   B               intake + transfer OFF   X             robot- / field-centric
- *   Back            field-centric: "the way I face now is forward"
+ *   R2  (click)     intake IN   on/off      L2 (click)    intake OUT (reverse) on/off
+ *   R1  (HOLD)      transfer up             L1 (HOLD)     transfer back (un-jam)
+ *   TRIANGLE        SLOW MODE   on/off      D-pad up/dn   slow-mode speed +/- 5%
+ *   CIRCLE          stop intake + belt + cancel a shot
+ *   SQUARE          robot- / field-centric
+ *   SHARE           field-centric: "the way I am facing now is forward"
  * </pre>
- * While the intake runs, the transfer runs at only {@code Feed.TRANSFER_WITH_INTAKE_POWER}
- * (30%); with the intake off it runs at {@code Feed.TRANSFER_CLICK_POWER}.
+ * Release the turn stick and the HEADING HOLD keeps the robot pointed where you left it. Touch
+ * the stick and it hands the axis straight back. The screen's HOLD line says which.
  *
- * <h2>Gamepad 2 = GUNNER (shooting)</h2>
+ * <p>While the intake runs the belt runs at {@code Feed.TRANSFER_WITH_INTAKE_POWER} (40%); with
+ * the intake off it runs at {@code Feed.TRANSFER_CLICK_POWER}. Note that per Feeder's own
+ * measurements the belt alone does not move balls -- it needs the intake running with it.
+ *
+ * <h2>Gamepad 2 = GUNNER (everything about shooting)</h2>
  * <pre>
- *   RT  (tap)       SHOOT ALL BALLS (waits for READY, then bursts them all in)
- *   LT + RT         shoot NOW, skip the aim check
- *   A               auto-aim + flywheel on/off      B   STOP everything
- *   X               forget target, look again       Y   moving-shot lead on/off
+ *   R2  (tap)       SHOOT ALL (waits for READY, gives up after 2.5 s)
+ *   L2 + R2         shoot NOW, skip the aim check
+ *   CROSS           auto-aim + flywheel on/off      CIRCLE   STOP everything
+ *   SQUARE          forget target, look again       TRIANGLE moving-shot lead on/off
  *   D-pad up/down   farther / shorter (RPM +/-25)   D-pad left/right  aim trim
- *   Right stick     turn turret by hand             RB (click) transfer on/off
- *   LB  (hold)      transfer backward               L-stick CLICK  ACCURATE / FAST burst
- *   Back            RPM TABLE page (teach RPM per distance)
+ *   Right stick     turn turret by hand (auto-aim must be ON)
+ *   R1  (HOLD)      transfer up                    L1 (HOLD) transfer back
+ *   L3 (stick click) ACCURATE / FAST burst
+ *   SHARE           RPM TABLE page (teach RPM per distance)
  * </pre>
  *
  * <p>Before INIT: turret pointing STRAIGHT FORWARD, robot still.
@@ -78,11 +91,12 @@ public class ApexAimTeleOp extends OpMode {
     private double fieldForwardRad = 0;
     private boolean slowMode = false;
     private int intakeMode = 0;          // +1 in, -1 out, 0 off
-    private boolean transferOn = false;
+    private double lastTransferPower;    // what was ACTUALLY commanded, for honest telemetry
 
     // ---- Gunner ----
     private boolean aimOn = true;
     private boolean shotPending = false;
+    private long shotPendingNano;
     private boolean tablePage = false;
     private double aimTrimDeg = 0;
     private boolean wasReady, wasVolley;
@@ -133,8 +147,8 @@ public class ApexAimTeleOp extends OpMode {
         odometry.update();
         hiveTracker.update(odometry, turret.getAngleRad());
 
-        if (gamepad1.b || gamepad2.b) RobotConstants.alliance = RobotConstants.Alliance.RED;
-        if (gamepad1.x || gamepad2.x) RobotConstants.alliance = RobotConstants.Alliance.BLUE;
+        if (gamepad1.circle || gamepad2.circle) RobotConstants.alliance = RobotConstants.Alliance.RED;
+        if (gamepad1.square || gamepad2.square) RobotConstants.alliance = RobotConstants.Alliance.BLUE;
 
         telemetry.addLine("APEX TELEOP (auto-aim)");
         telemetry.addLine();
@@ -217,7 +231,7 @@ public class ApexAimTeleOp extends OpMode {
 
     private void driver() {
         // ---- Slow mode: Y toggles, d-pad up/down changes its speed ----
-        if (gamepad1.y && !prev1.y) {
+        if (gamepad1.triangle && !prev1.triangle) {
             slowMode = !slowMode;
             gamepad1.rumble(slowMode ? 300 : 120);
         }
@@ -230,8 +244,8 @@ public class ApexAimTeleOp extends OpMode {
                     Math.max(0.2, RobotConstants.Drive.SLOW_MODE_SCALE - SLOW_STEP);
         }
 
-        if (gamepad1.x && !prev1.x) { fieldCentric = !fieldCentric; gamepad1.rumble(150); }
-        if (gamepad1.back && !prev1.back) { fieldForwardRad = odometry.getHeadingRad(); gamepad1.rumble(150); }
+        if (gamepad1.square && !prev1.square) { fieldCentric = !fieldCentric; gamepad1.rumble(150); }
+        if (gamepad1.share && !prev1.share) { fieldForwardRad = odometry.getHeadingRad(); gamepad1.rumble(150); }
 
         double forward = MecanumDrive.shapeStick(-gamepad1.left_stick_y);
         double left    = MecanumDrive.shapeStick(-gamepad1.left_stick_x);
@@ -257,11 +271,18 @@ public class ApexAimTeleOp extends OpMode {
         if (click(gamepad1.right_trigger, rt1)) intakeMode = intakeMode == 1 ? 0 : 1;
         if (click(gamepad1.left_trigger, lt1))  intakeMode = intakeMode == -1 ? 0 : -1;
 
-        // ---- Transfer: RB click on/off ----
-        if (gamepad1.right_bumper && !prev1.right_bumper) transferOn = !transferOn;
-
-        // ---- B: intake + transfer off ----
-        if (gamepad1.b && !prev1.b) { intakeMode = 0; transferOn = false; }
+        // ---- CIRCLE: stop the mechanisms AND cancel anything the gunner has armed ----
+        //
+        // The cancel matters: shotPending and an active volley both force the driver's belt power
+        // to 0 while the intake keeps running, and before this there was no way out from gamepad 1
+        // at all. A gunner who taps R2 with no target in view could lock the driver out of the
+        // belt and the un-jam button for the rest of the match.
+        if (gamepad1.circle && !prev1.circle) {
+            intakeMode = 0;
+            shotPending = false;
+            feeder.cancelQueued();
+            note = "Driver stopped the mechanisms and cancelled the shot.";
+        }
     }
 
     // =============================================================================================
@@ -269,28 +290,31 @@ public class ApexAimTeleOp extends OpMode {
     // =============================================================================================
 
     private void gunner() {
-        if (gamepad2.a && !prev2.a) {
+        if (gamepad2.cross && !prev2.cross) {
             aimOn = !aimOn;
             if (!aimOn) { shotPending = false; feeder.cancelQueued(); }
             note = aimOn ? "Auto-aim ON" : "Auto-aim OFF (turret released, flywheel coasting)";
         }
-        if (gamepad2.b && !prev2.b) {
+        if (gamepad2.circle && !prev2.circle) {
             aimOn = false;
             shotPending = false;
             feeder.cancelQueued();
             intakeMode = 0;
-            transferOn = false;
-            note = "STOPPED everything. A turns auto-aim back on.";
+            // This reaches across and stops the DRIVER's intake, so tell the driver rather than
+            // leaving them to discover that their own toggle now reads inverted.
+            gamepad1.rumbleBlips(3);
+            gamepad1.setLedColor(1, 0, 0, 600);
+            note = "STOPPED everything. GP2 CROSS turns auto-aim back on.";
         }
-        if (gamepad2.x && !prev2.x) {
+        if (gamepad2.square && !prev2.square) {
             hiveTracker.resetEstimate();
             note = "Target forgotten -- looking again";
         }
-        if (gamepad2.y && !prev2.y) {
+        if (gamepad2.triangle && !prev2.triangle) {
             aim.setLeadEnabled(!aim.isLeadEnabled());
             note = aim.isLeadEnabled() ? "Lead ON (match setting)" : "Lead OFF (aims straight at it)";
         }
-        if (gamepad2.back && !prev2.back) {
+        if (gamepad2.share && !prev2.share) {
             tablePage = !tablePage;
             note = tablePage ? "RPM TABLE page" : "Normal page";
         }
@@ -300,8 +324,6 @@ public class ApexAimTeleOp extends OpMode {
                     ? "ACCURATE burst: each ball waits for full speed"
                     : "FAST burst: all balls non-stop";
         }
-        if (gamepad2.right_bumper && !prev2.right_bumper) transferOn = !transferOn;
-
         // ---- D-pad ----
         if (gamepad2.dpad_up && !prev2.dpad_up)
             ShotTable.setTrimRpm(ShotTable.getTrimRpm() + RPM_TRIM_STEP);
@@ -323,8 +345,13 @@ public class ApexAimTeleOp extends OpMode {
             }
         }
 
+        // AimController only reaches driveTurret() while aiming is enabled, so with auto-aim OFF
+        // this stick does nothing at all. Say so rather than letting the gunner push a dead stick.
         double stick = gamepad2.right_stick_x;
         aim.setManualTurretPower(Math.abs(stick) > 0.15 ? -stick * MANUAL_TURRET_POWER : 0);
+        if (!aimOn && Math.abs(stick) > 0.15) {
+            note = "Turret stick needs auto-aim ON (GP2 CROSS).";
+        }
     }
 
     private void saveTablePoint(Ballistics.Solution s) {
@@ -347,7 +374,7 @@ public class ApexAimTeleOp extends OpMode {
     private void fire() {
         if (click(gamepad2.right_trigger, rt2)) {
             if (!aimOn) {
-                note = "Auto-aim is OFF. Press CROSS (X) first.";
+                note = "Auto-aim is OFF. Press CROSS first.";
             } else if (shotPending || feeder.isVolleyActive()) {
                 shotPending = false;
                 feeder.cancelQueued();
@@ -357,12 +384,21 @@ public class ApexAimTeleOp extends OpMode {
                 note = "FORCED shot (aim check skipped)";
             } else {
                 shotPending = true;
+                shotPendingNano = System.nanoTime();
                 note = "";
             }
         }
         if (shotPending && aim.isReadyToFire()) {
             shotPending = false;
             feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS);
+        }
+        // GIVE UP rather than stay armed forever. While armed the belt is forced to 0, so an arm
+        // that can never be satisfied -- no target in view, flywheel never settling -- is a quiet
+        // lockout of the driver's loading controls. Three blips so the gunner knows why.
+        if (shotPending && System.nanoTime() - shotPendingNano > 2_500_000_000L) {
+            shotPending = false;
+            gamepad2.rumbleBlips(3);
+            note = "Shot timed out: " + aim.getReadinessText();
         }
 
         boolean ready = aim.isReadyToFire();
@@ -382,15 +418,24 @@ public class ApexAimTeleOp extends OpMode {
     private void mechanisms() {
         double intakePower = intakeMode * Intake.MAIN_POWER;
 
-        // The rule: intake running -> transfer only at the slow percentage.
+        // R1 IS A HOLD, NOT A TOGGLE, on both pads.
+        //
+        // It used to be one shared `transferOn` latch that either pad could flip. Two problems,
+        // both real in a match: simultaneous presses cancelled to no change, and neither driver
+        // could tell who owned the belt or that it was still running. A momentary hold cannot
+        // desynchronise -- the belt runs while either driver holds it and stops when both let go
+        // -- and it cannot be left on by accident. Reverse wins over forward, which is the right
+        // priority for an un-jam.
+        boolean reverse = gamepad1.left_bumper || gamepad2.left_bumper;
+        boolean forward = (gamepad1.right_bumper || gamepad2.right_bumper) && !reverse;
+
         double transferMag = intakeMode != 0
                 ? RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER
                 : RobotConstants.Feed.TRANSFER_CLICK_POWER;
-        double transferPower = 0;
-        if (gamepad1.left_bumper || gamepad2.left_bumper) transferPower = -transferMag;
-        else if (transferOn) transferPower = transferMag;
+        double transferPower = reverse ? -transferMag : forward ? transferMag : 0;
         if (shotPending || feeder.isVolleyActive()) transferPower = 0;
 
+        lastTransferPower = transferPower;
         feeder.manualIntake(intakePower);
         feeder.manualTransfer(transferPower);
     }
@@ -423,7 +468,7 @@ public class ApexAimTeleOp extends OpMode {
         Ballistics.Solution s = aim.getSolution();
 
         String status;
-        if (!aimOn)                      status = "AUTO-AIM OFF  -> GP2 CROSS (X)";
+        if (!aimOn)                      status = "AUTO-AIM OFF  -> GP2 CROSS";
         else if (feeder.isRapidFiring()) status = feeder.getWaitReason().isEmpty()
                 ? String.format(">>>  SHOOTING  ball %d  <<<", feeder.getVolleyBalls() + 1)
                 : String.format(">>>  SHOOTING  ball %d waits for %s", feeder.getVolleyBalls() + 1,
@@ -470,10 +515,15 @@ public class ApexAimTeleOp extends OpMode {
         telemetry.addData("LAST    ", feeder.getLastBurstEnd());
         telemetry.addLine();
 
-        String transferText = !transferOn && !gamepad1.left_bumper && !gamepad2.left_bumper ? "off"
-                : String.format("%s %.0f%%", (gamepad1.left_bumper || gamepad2.left_bumper) ? "BACK" : "ON",
-                        100 * (intakeMode != 0 ? RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER
-                                               : RobotConstants.Feed.TRANSFER_CLICK_POWER));
+        // The REAL commanded number, not the button state. The old line said "ON 100%" whenever
+        // the button was latched, including the whole time a shot was armed and the belt was being
+        // forced to zero -- so the screen disagreed with the robot at exactly the confusing moment.
+        String owner = (gamepad1.left_bumper || gamepad1.right_bumper) ? " [GP1]"
+                     : (gamepad2.left_bumper || gamepad2.right_bumper) ? " [GP2]" : "";
+        String transferText = lastTransferPower == 0
+                ? ((shotPending || feeder.isVolleyActive()) ? "held for the shot" : "off")
+                : String.format("%s %.0f%%%s", lastTransferPower < 0 ? "BACK" : "UP",
+                        100 * Math.abs(lastTransferPower), owner);
         telemetry.addData("INTAKE  ", "%s | transfer %s",
                 feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
                 transferText);

@@ -267,6 +267,9 @@ public class Feeder {
         volleyStartCount = shotsFired;
         volleyLastShotNano = -1;
         volleyCheckAim = checkAim;
+        // Stamped here too, so the "never reached speed" timeout below has a start even if
+        // volleyFeeding never becomes true.
+        volleyFeedStartNano = System.nanoTime();
         feedPaused = false;
         openFeedMs = 0;
         waitsForWheel = 0;
@@ -371,6 +374,14 @@ public class Feeder {
         // ---- Continuous feeding (hold or volley) takes over AT ONCE, from any state. ----
         // No waiting for a single-shot burst or RETURN_MS to finish: that wait is what made the
         // third ball late in the first rapid-fire test (2026-12-07).
+        // GIVE UP if the wheel never gets there. Without this a volley armed through the
+        // forced-shot path (L2+R2, which skips the aim gate but not the speed gate) stays active
+        // forever on a wheel that cannot reach speed -- and an active volley forces the driver's
+        // belt power to zero.
+        if (volleyActive && !volleyFeeding
+                && (now - volleyFeedStartNano) / 1e6 >= RobotConstants.Feed.VOLLEY_MAX_MS) {
+            endVolley("never reached speed");
+        }
         if (volleyActive && !volleyFeeding
                 && (shooter == null || shooter.getTargetRpm() <= 0 || shooter.isAtSpeed())) {
             volleyFeeding = true;
