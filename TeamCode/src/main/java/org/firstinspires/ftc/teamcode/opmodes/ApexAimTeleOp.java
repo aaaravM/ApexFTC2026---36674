@@ -163,6 +163,7 @@ public class ApexAimTeleOp extends OpMode {
                         hiveTracker.getLastRange())
                 : "not seen yet (fine -- the turret will look for it)");
         telemetry.addData("Odometry", odometry.getStatusText());
+        telemetry.addData("Vel frame", odometry.getVelocityFrameText());
         telemetry.addLine();
         telemetry.addLine("GP1 = DRIVER (drive + intake)   GP2 = GUNNER (shoot)");
         telemetry.addLine("Press START.");
@@ -537,6 +538,11 @@ public class ApexAimTeleOp extends OpMode {
                          : String.format("full (slow = %.0f%%)", 100 * RobotConstants.Drive.SLOW_MODE_SCALE));
         String fault = shooter.getFaultText();
         if (fault != null) telemetry.addLine("!! " + fault);
+        if (odometry.isVelocityFrameWrong()) {
+            // Worth shouting about: with this wrong the turret leads correctly along one axis and
+            // BACKWARDS along the other, which from the driver's seat is almost undebuggable.
+            telemetry.addLine("!! " + odometry.getVelocityFrameText());
+        }
         if (!note.isEmpty()) telemetry.addLine(">> " + note);
         telemetry.addData("SYSTEM  ", "loop %2.0f ms (worst %2.0f) | cam %2.0f fps | %.1f V",
                 loopMs, loopMaxMs, hiveTracker.getVisionPortal().getFps(), shooter.getBatteryVolts());

@@ -49,6 +49,32 @@ public class Odometry implements PoseSource {
     private double rawVelX, rawVelY, headingVelRad;
     private long lastUpdateNano;
 
+    // ---- Which frame is the Pinpoint's velocity in? Let the robot answer it. ----------------
+    //
+    // Odo.VELOCITY_IS_ROBOT_RELATIVE is load-bearing for every moving shot -- get it wrong and the
+    // turret leads correctly along one axis and backwards along the other -- and it cannot be
+    // settled from any code: GoBildaPinpointDriver.getVelX/getVelY are pure register passthroughs
+    // (verified in the Hardware-12.0.0 bytecode), so the frame is decided by Pinpoint FIRMWARE.
+    //
+    // But POSITION is unambiguously field-frame, so differentiating it gives an independent
+    // field-frame velocity to test both hypotheses against. Whichever fits is the answer.
+    private double prevX, prevY;
+    private long prevSampleNano;
+    private double fdVelX, fdVelY;            // low-passed finite difference of position
+    private boolean fdPrimed;
+    private double errField, errRobot;        // accumulated squared error of each hypothesis
+    private int frameSamples;
+
+    // ---- Acceleration, for shots taken while the robot is still speeding up ----------------
+    //
+    // The ball inherits the robot's velocity AT RELEASE, not the velocity one belt-travel earlier.
+    // At a realistic mecanum 60-100 in/s^2 and Shoot.RELEASE_LATENCY_SEC = 0.10 that is 6-10 in/s
+    // of velocity the lead never sees, which at 65 in is 4-7 inches of lateral miss -- larger than
+    // the whole error budget for the shot. So it is estimated and exposed.
+    private double accelX, accelY;
+    private double prevVelX, prevVelY;
+    private boolean accelPrimed;
+
     public Odometry(HardwareMap hardwareMap) {
         pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, RobotConstants.Names.PINPOINT);
 
@@ -78,6 +104,12 @@ public class Odometry implements PoseSource {
         history.clear();
         x = y = headingRad = 0;
         rawVelX = rawVelY = headingVelRad = 0;
+        // The frame check and the acceleration estimate both differentiate position/velocity, so a
+        // pose jump would otherwise be read as one enormous sample.
+        prevSampleNano = 0;
+        fdPrimed = false;
+        accelPrimed = false;
+        accelX = accelY = 0;
     }
 
     /**
@@ -97,6 +129,9 @@ public class Odometry implements PoseSource {
         rawVelY = pinpoint.getVelY(DistanceUnit.INCH);
         headingVelRad = pinpoint.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
 
+        updateVelocityFrameCheck();
+        updateAcceleration();
+
         history.addLast(new PoseSource.TimedPose(lastUpdateNano, x, y, headingRad));
         long cutoff = lastUpdateNano - (long) (RobotConstants.Odo.POSE_HISTORY_SECONDS * 1e9);
         while (!history.isEmpty() && history.peekFirst().nanoTime < cutoff) {
@@ -107,6 +142,111 @@ public class Odometry implements PoseSource {
     // ---------------------------------------------------------------------------------------
     // Pose
     // ---------------------------------------------------------------------------------------
+
+    /**
+     * Test both velocity-frame hypotheses against a finite difference of POSITION.
+     *
+     * <p>Only informative samples are counted, and the gating matters more than the arithmetic:
+     * <ul>
+     *   <li><b>|heading| must be well away from 0 and from 180 deg.</b> At heading 0 the two
+     *       hypotheses are ALGEBRAICALLY IDENTICAL (cos 0 = 1, sin 0 = 0), and TeleOp zeroes the
+     *       heading at INIT, so most driving happens exactly where the test says nothing. This is
+     *       the trap that makes a naive version of this check confidently report "FIELD".</li>
+     *   <li><b>The robot must be moving</b>, or both hypotheses fit the zero equally well.</li>
+     *   <li><b>The heading must be steady.</b> While the robot rotates, the two hypotheses differ
+     *       by a rotation that is itself changing, and the lag difference between the Pinpoint's
+     *       own velocity and a finite difference of position (half a sample, by construction)
+     *       turns into an apparent frame error.</li>
+     * </ul>
+     *
+     * <p>It REPORTS; it does not switch anything. An automatic mid-match change of the velocity
+     * frame would reverse the turret's lead, which is worse than being consistently wrong.
+     */
+    private void updateVelocityFrameCheck() {
+        if (prevSampleNano == 0) { prevX = x; prevY = y; prevSampleNano = lastUpdateNano; return; }
+        double dt = (lastUpdateNano - prevSampleNano) / 1e9;
+        if (dt <= 1e-4 || dt > 0.25) { prevX = x; prevY = y; prevSampleNano = lastUpdateNano; return; }
+
+        double rawFdX = (x - prevX) / dt;
+        double rawFdY = (y - prevY) / dt;
+        prevX = x; prevY = y; prevSampleNano = lastUpdateNano;
+
+        if (!fdPrimed) { fdVelX = rawFdX; fdVelY = rawFdY; fdPrimed = true; return; }
+        final double a = 0.25;                  // the finite difference is noisy; the truth is not
+        fdVelX += a * (rawFdX - fdVelX);
+        fdVelY += a * (rawFdY - fdVelY);
+
+        double absH = Math.abs(headingRad);
+        boolean informative = Math.hypot(fdVelX, fdVelY) > 8.0          // actually moving
+                && absH > Math.toRadians(25) && absH < Math.toRadians(155)   // not degenerate
+                && Math.abs(headingVelRad) < Math.toRadians(20);        // heading steady
+        if (!informative) return;
+
+        double c = Math.cos(headingRad), s = Math.sin(headingRad);
+        double rfX = rawVelX * c - rawVelY * s;
+        double rfY = rawVelX * s + rawVelY * c;
+
+        errField += sq(rawVelX - fdVelX) + sq(rawVelY - fdVelY);
+        errRobot += sq(rfX - fdVelX) + sq(rfY - fdVelY);
+        frameSamples++;
+    }
+
+    private static double sq(double v) { return v * v; }
+
+    /** Samples that were informative enough to count toward the velocity-frame verdict. */
+    public int getVelocityFrameSamples() { return frameSamples; }
+
+    /**
+     * What the robot has worked out about its own velocity frame, in one line for telemetry.
+     *
+     * <p>Needs the robot driven for a few seconds with the chassis turned 25-155 degrees away from
+     * where the pose was zeroed. Until then it says so, rather than guessing.
+     */
+    public String getVelocityFrameText() {
+        if (frameSamples < 40) {
+            return String.format("undetermined (%d/40 samples -- drive with the robot turned)",
+                    frameSamples);
+        }
+        boolean fieldWins = errField < errRobot;
+        double ratio = fieldWins
+                ? (errField > 1e-9 ? errRobot / errField : 999)
+                : (errRobot > 1e-9 ? errField / errRobot : 999);
+        String verdict = fieldWins ? "FIELD" : "ROBOT";
+        boolean agrees = fieldWins == !RobotConstants.Odo.VELOCITY_IS_ROBOT_RELATIVE;
+        return String.format("%s-relative (%.1fx better, %d samples) -- constant says %s%s",
+                verdict, ratio, frameSamples,
+                RobotConstants.Odo.VELOCITY_IS_ROBOT_RELATIVE ? "ROBOT" : "FIELD",
+                agrees ? "" : "  <<< MISMATCH: FIX Odo.VELOCITY_IS_ROBOT_RELATIVE");
+    }
+
+    /** True once there are enough samples AND they disagree with the committed constant. */
+    public boolean isVelocityFrameWrong() {
+        if (frameSamples < 40) return false;
+        boolean fieldWins = errField < errRobot;
+        return fieldWins == RobotConstants.Odo.VELOCITY_IS_ROBOT_RELATIVE;
+    }
+
+    /** Field-frame acceleration, in/s^2, lightly filtered. */
+    private void updateAcceleration() {
+        double vx = getFieldVelX(), vy = getFieldVelY();
+        if (!accelPrimed) { prevVelX = vx; prevVelY = vy; accelPrimed = true; return; }
+        double dt = (lastUpdateNano - prevAccelNano) / 1e9;
+        prevAccelNano = lastUpdateNano;
+        if (dt <= 1e-4 || dt > 0.25) { prevVelX = vx; prevVelY = vy; return; }
+        final double a = 0.20;      // differentiating velocity is noisy; the lead must not jitter
+        accelX += a * ((vx - prevVelX) / dt - accelX);
+        accelY += a * ((vy - prevVelY) / dt - accelY);
+        prevVelX = vx;
+        prevVelY = vy;
+    }
+
+    private long prevAccelNano;
+
+    /** Field +X acceleration, in/s^2. */
+    public double getFieldAccelX() { return accelX; }
+
+    /** Field +Y acceleration, in/s^2. */
+    public double getFieldAccelY() { return accelY; }
 
     /** Field X, inches. +X is the direction the robot faced when the pose was last zeroed. */
     public double getX() { return x; }
