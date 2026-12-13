@@ -51,6 +51,7 @@ import java.util.List;
  *   Right stick     turn turret by hand             RB (click) transfer on/off
  *   LB  (hold)      transfer backward               L-stick CLICK  ACCURATE / FAST burst
  *   Back            RPM TABLE page (teach RPM per distance)
+ *   Touchpad        SHOOTER on/off (flywheel stops, turret keeps tracking)
  * </pre>
  *
  * <p>Before INIT: turret pointing STRAIGHT FORWARD, robot still.
@@ -84,6 +85,7 @@ public class ApexAimTeleOp extends OpMode {
 
     // ---- Gunner ----
     private boolean aimOn = true;
+    private boolean shooterOn = true;    // GP2 touchpad: flywheel off while the turret keeps tracking
     private boolean shotPending = false;
     private boolean tablePage = false;
     private double aimTrimDeg = 0;
@@ -180,6 +182,7 @@ public class ApexAimTeleOp extends OpMode {
         gunner();
 
         aim.setAimingEnabled(aimOn);
+        aim.setFlywheelEnabled(shooterOn);
         aim.update();
         fire();
         mechanisms();
@@ -263,8 +266,15 @@ public class ApexAimTeleOp extends OpMode {
     // =============================================================================================
 
     private void gunner() {
+        if (gamepad2.touchpad && !prev2.touchpad) {
+            shooterOn = !shooterOn;
+            if (!shooterOn) { shotPending = false; feeder.cancelQueued(); }
+            gamepad2.rumble(shooterOn ? 120 : 400);
+            note = shooterOn ? "Shooter ON" : "Shooter OFF (turret still tracks). Touchpad = on";
+        }
         if (gamepad2.a && !prev2.a) {
             aimOn = !aimOn;
+            if (aimOn) shooterOn = true;
             if (!aimOn) { shotPending = false; feeder.cancelQueued(); }
             note = aimOn ? "Auto-aim ON" : "Auto-aim OFF (turret released, flywheel coasting)";
         }
@@ -342,6 +352,8 @@ public class ApexAimTeleOp extends OpMode {
         if (click(gamepad2.right_trigger, rt2)) {
             if (!aimOn) {
                 note = "Auto-aim is OFF. Press CROSS (X) first.";
+            } else if (!shooterOn) {
+                note = "Shooter is OFF. Press the TOUCHPAD first.";
             } else if (shotPending || feeder.isVolleyActive()) {
                 shotPending = false;
                 feeder.cancelQueued();
@@ -471,6 +483,8 @@ public class ApexAimTeleOp extends OpMode {
         telemetry.addData("INTAKE  ", "%s | transfer %s",
                 feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
                 transferText);
+        telemetry.addData("SHOOTER ", !aimOn ? "off (auto-aim off, CROSS)"
+                : shooterOn ? "ON  (touchpad = off)" : "OFF (touchpad = on), turret still tracking");
         telemetry.addData("FLOWER  ", flower.status());
         telemetry.addData("DRIVE   ", "%s | %s",
                 fieldCentric ? "FIELD-centric" : "robot-centric",
