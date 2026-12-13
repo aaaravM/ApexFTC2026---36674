@@ -14,6 +14,7 @@ import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.pedro.PedroConstants;
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Intake;
 import org.firstinspires.ftc.teamcode.subsystems.PedroOdometry;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
 import org.firstinspires.ftc.teamcode.subsystems.Turret;
@@ -149,8 +150,31 @@ public abstract class TipAuto extends OpMode {
     // Budget. Tunable, but the sum must stay under 30 s with margin.
     // ==============================================================================================
 
-    /** Hard ceiling on the shoot phase. Expires -> skip straight to parking. */
-    public static double SHOOT_BUDGET_MS = 11000;
+    /** Hard ceiling on the TIP shots. Expires -> move on; LEAVE is already banked. */
+    public static double SHOOT_BUDGET_MS = 8000;
+
+    /**
+     * POLLEN fired at the upward CELL to tip the HIVE.
+     *
+     * <p>Three, not four, and the reason is in the manual: field setup stages <b>3 NECTAR in each
+     * upward-facing CELL</b> (TU13 10.3.1), so three of our four pre-loads finish the job. The
+     * fourth is then free to go into the CELL that comes up AFTER the tip, where it is worth 2
+     * points at the end of the match and counts toward a second tip in TELEOP.
+     */
+    public static int SHOTS_FOR_TIP = 3;
+
+    /**
+     * Pause after the tip shots before firing again.
+     *
+     * <p>Required by TU13 10.5.1: "LAUNCHING at the downward-facing CELL while a HIVE is tipping
+     * may disrupt its movement and may result in the TIP not being achieved." The HIVE is
+     * bi-stable and takes a moment to fall over; firing into it mid-swing can cost the 20 points
+     * we just earned.
+     */
+    public static double TIP_SETTLE_MS = 900;
+
+    /** Hard ceiling on the spare shot after the tip. */
+    public static double SPARE_BUDGET_MS = 5000;
 
     /**
      * Flywheel speed held during init, rpm. The auto knows where it shoots from, so unlike TeleOp
@@ -299,6 +323,9 @@ public abstract class TipAuto extends OpMode {
                         shooter.getTargetRpm(), shooter.isAtSpeed() ? "READY" : "spinning up")
                 : "not commanded -- no target, so no solution");
         telemetry.addLine();
+        telemetry.addLine("It LEAVES first, then shoots, then parks -- it cannot");
+        telemetry.addLine("score from the start pose at a 62 deg hood.");
+        telemetry.addLine();
         telemetry.addData("Aim", aim.getReadinessText());
         String fault = shooter.getFaultText();
         if (fault != null) telemetry.addLine("!! " + fault);
@@ -332,31 +359,73 @@ public abstract class TipAuto extends OpMode {
      * along field Y from the start pose, so the turret comes round by about 25 degrees, which is
      * well inside its travel and inside the search arc.
      */
+    /**
+     * LEAVE, tip, put the spare in the fresh CELL, then park with the intake running.
+     *
+     * <h2>Why the shot is NOT taken from the start pose</h2>
+     * At the 62-degree hood the ball is <b>still climbing</b> when it reaches the CELL from the
+     * start pose -- about 21 degrees above horizontal at 23 in of floor distance, where the CELL's
+     * tube wants it arriving 30 degrees descending. No RPM fixes that; the RPM was never the
+     * problem. From the clear pose it is 43 in away and arrives 34 degrees descending.
+     *
+     * <h2>Why three shots and not four</h2>
+     * Field setup stages <b>3 NECTAR in each upward-facing CELL</b> (TU13 10.3.1), so three
+     * pre-loads tip it. Firing the fourth into the same CELL before it tips just adds to a pile
+     * that is about to be dumped on the floor.
+     *
+     * <h2>Why the tracker is reset after the tip</h2>
+     * A tip swaps which CELL faces up, and they are DIFFERENT APRILTAG CLUSTERS -- RED SCORING and
+     * RED AUDIENCE are the two CELLS of the one red HIVE (TU13 9.2: "Each HIVE consists of 2
+     * CELLS"). HiveTracker deliberately locks onto one cluster and ignores the other, so without
+     * {@code resetEstimate()} it would keep aiming at the CELL that just rotated away, downward
+     * and empty. Nothing else in the code would notice.
+     *
+     * <h2>Why there is no second tip</h2>
+     * There is <b>one HIVE per alliance</b> (TU13 9.2), and the CELL that comes up after a tip
+     * comes up EMPTY -- the NECTAR that made the first tip cheap went to the floor with it. A
+     * second tip therefore needs the full count with no NECTAR help, from a robot that has one
+     * POLLEN left and 4 more in its GARDEN, under G407's limit of 4 CONTROLLED at a time. That is
+     * two collection trips in the 20 seconds that remain. The spare clock is better spent arriving
+     * in the LOADING ZONE already loaded, which turns into a TELEOP tip instead.
+     */
     private Command routine() {
         return sequential(
                 label("1 clear the HIVE and LEAVE"),
                 drive(startPose(), clearPose()),
 
-                label("2 shoot all 4 from the clear pose"),
+                label("2 tip: " + SHOTS_FOR_TIP + " POLLEN"),
                 // race: whichever finishes first ends the phase. The volley normally wins; the
-                // timer wins if vision never acquires or the flywheel never settles, and then the
-                // robot still parks instead of standing still for the rest of the match. LEAVE is
-                // already banked by this point, which is the main reason it moved up.
-                //
-                // ACCURATE volleys (Feed.WAIT_FOR_RECOVERY, true since 2026-12-11) mean each ball
-                // waits for the wheel to come back to speed, so this phase is slower than the
-                // 0.9 s of the old non-stop feed -- but every ball leaves at the right speed, and
-                // only 3 of the 4 have to go in to tip the HIVE.
+                // timer wins if vision never acquires or the flywheel never settles -- and LEAVE
+                // is already banked by this point, which is the main reason it moved up.
                 race(
                         sequential(
                                 feeder.resetCountCommand(),
                                 waitUntil(aim::isReadyToFire),
-                                instant(() -> feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS)),
+                                instant(() -> feeder.startVolley(SHOTS_FOR_TIP)),
                                 waitUntil(() -> !feeder.isVolleyActive())),
                         waitMs(SHOOT_BUDGET_MS)),
-                instant(feeder::cancelQueued),   // stops the feed if the timer won mid-volley
+                instant(feeder::cancelQueued),
 
-                label("3 park"),
+                label("3 let the HIVE finish tipping"),
+                waitMs(TIP_SETTLE_MS),
+
+                // The other CELL is facing up now, and it is a different tag cluster.
+                instant(hiveTracker::resetEstimate),
+
+                label("4 spare POLLEN into the fresh CELL"),
+                race(
+                        sequential(
+                                waitUntil(aim::isReadyToFire),
+                                instant(() -> feeder.startVolley(RobotConstants.Feed.VOLLEY_BALLS)),
+                                waitUntil(() -> !feeder.isVolleyActive())),
+                        waitMs(SPARE_BUDGET_MS)),
+                instant(feeder::cancelQueued),
+
+                label("5 park, intake running"),
+                // Free: the robot has to drive back anyway, so it sweeps whatever is in its path
+                // and ends AUTO already loaded. G407 caps CONTROL at 4 SCORING ELEMENTS and the
+                // robot has at most 1 left, so picking up 3 more cannot violate it.
+                instant(() -> feeder.manualIntake(Intake.MAIN_POWER)),
                 drive(clearPose(), parkPose()),
 
                 label("DONE"),
@@ -390,6 +459,7 @@ public abstract class TipAuto extends OpMode {
 
     private void parkEverything() {
         follower.stop();               // else Pedro keeps driving the last path after DONE
+        feeder.manualIntake(0);        // the park drive leaves it running on purpose
         feeder.stopTransfer();
         feeder.cancelQueued();
         aim.setAimingEnabled(false);
