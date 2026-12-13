@@ -1257,13 +1257,15 @@ public final class RobotConstants {
          * strafing at 60 in/s settles around 2 in, comfortably inside the CELL's 5.6 in
          * acceptance, and yet a 1.0 degree gate refused the shot.
          *
-         * <p>2.72 in is the EQUAL SPLIT of what is left after the ballistic scatter:
-         * sqrt(5.20^2 - 3.50^2) / sqrt(2). Splitting it equally between the turret and odometry
-         * has a pleasing property -- {@code getFireDriftBudgetIn()} then comes out at 2.72 in at
-         * EVERY range instead of collapsing to zero past 80 in, which is what a larger turret
-         * share would have done to the memory feature.
+         * <p>5.24 in is the EQUAL SPLIT of what is left after the ballistic scatter:
+         * sqrt(8.2^2 - 3.50^2) / sqrt(2), using the MEASURED 20 in side-to-side opening. It was
+         * 2.72 while CELL_ACCEPTANCE_IN was wrongly taken from the 14 in dimension.
+         *
+         * <p>Splitting it equally between the turret and odometry keeps the property that makes
+         * the memory feature work: {@code getFireDriftBudgetIn()} stays positive at every range
+         * instead of collapsing past 80 in, and it is now 5.2-7.3 in rather than 2.7.
          */
-        public static final double FIRE_SHARE_IN = 2.72;
+        public static final double FIRE_SHARE_IN = 5.24;
 
         /** Floor on the scheduled fire band. Below this the turret cannot reliably settle. */
         public static final double FIRE_TOL_MIN_RAD = Math.toRadians(1.0);
@@ -1675,7 +1677,18 @@ public final class RobotConstants {
          * Half-width of the CELL opening the ball has to fit through, inches, after the ball's own
          * diameter is taken off: (14 in - 3.6 in NECTAR) / 2.
          */
-        public static final double CELL_ACCEPTANCE_IN = 5.20;
+        // MEASURED 2026-12-13: the CELL opening is 14 in UP and 20 in SIDE TO SIDE.
+        //
+        // Which dimension matters depends on which error you are budgeting, and I had been using
+        // the wrong one. This constant budgets LATERAL aim error -- left and right at the CELL --
+        // so it takes the SIDE-TO-SIDE dimension: (20 - 3.6)/2 = 8.2 in of half-width for NECTAR,
+        // 8.6 for POLLEN. 5.20 came from the 14 in dimension and was too tight by 58%.
+        //
+        // The 14 in dimension is still the right one for the ARRIVAL ANGLE, because that error
+        // lives in the vertical plane of the trajectory: (14 - 2.8)/2 = 5.6 in over the tube's
+        // 12.04 in of depth is +/-25 degrees, which is what sets the 28-76 in usable range at the
+        // 62 degree hood. Both numbers are real; they just answer different questions.
+        public static final double CELL_ACCEPTANCE_IN = 8.2;
 
         /** Share of the acceptance window spent on ballistic scatter (RPM jitter, ball to ball). */
         public static final double BALLISTIC_SHARE_IN = 3.50;
@@ -1711,8 +1724,20 @@ public final class RobotConstants {
          * the real value off the Pedro visualiser, or off T4's reported field estimate with the
          * robot at a known pose.
          */
-        public static final double NOMINAL_FIELD_X = 22.7;
-        public static final double NOMINAL_FIELD_Y = 88.2;
+        // CORRECTED 2026-12-13 from a tape measure. The team measured the floor distance from
+        // the muzzle to the upward CELL at the red start pose as **43 in**. The old (22.7, 88.2)
+        // put it 23.2 in away -- 20 inches wrong.
+        //
+        // Only the DISTANCE was measured, so the bearing is carried over from the old constant
+        // and the position below is "the old direction, at the right range". That it lands on
+        // y = 71.9, essentially the field's centre line, is a good sign: the manual describes a
+        // single central HIVE Structure (TU13 9.2), which the old value never fitted.
+        //
+        // This is used ONLY to pre-aim the turret at init and to centre the search sweep, so a
+        // few degrees of bearing error costs a little slew and nothing else. If someone measures
+        // the bearing too, put the exact position here.
+        public static final double NOMINAL_FIELD_X = 34.0;
+        public static final double NOMINAL_FIELD_Y = 71.9;
 
         // ---- Tag centroid -> CELL opening centre -------------------------------------------
         // Every cluster member sits at (x, 7.1874, -5.622) inches from the cluster origin, with x

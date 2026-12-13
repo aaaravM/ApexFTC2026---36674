@@ -323,8 +323,7 @@ public abstract class TipAuto extends OpMode {
                         shooter.getTargetRpm(), shooter.isAtSpeed() ? "READY" : "spinning up")
                 : "not commanded -- no target, so no solution");
         telemetry.addLine();
-        telemetry.addLine("It LEAVES first, then shoots, then parks -- it cannot");
-        telemetry.addLine("score from the start pose at a 62 deg hood.");
+        telemetry.addLine("Shoots from HERE (43 in, measured), then LEAVEs, then parks.");
         telemetry.addLine();
         telemetry.addData("Aim", aim.getReadinessText());
         String fault = shooter.getFaultText();
@@ -360,43 +359,50 @@ public abstract class TipAuto extends OpMode {
      * well inside its travel and inside the search arc.
      */
     /**
-     * LEAVE, tip, put the spare in the fresh CELL, then park with the intake running.
+     * Tip from the start pose, then LEAVE, then park.
      *
-     * <h2>Why the shot is NOT taken from the start pose</h2>
-     * At the 62-degree hood the ball is <b>still climbing</b> when it reaches the CELL from the
-     * start pose -- about 21 degrees above horizontal at 23 in of floor distance, where the CELL's
-     * tube wants it arriving 30 degrees descending. No RPM fixes that; the RPM was never the
-     * problem. From the clear pose it is 43 in away and arrives 34 degrees descending.
+     * <h2>Why it shoots first again (changed back 2026-12-13)</h2>
+     * On 11 December this ran LEAVE first, because {@code Hive.NOMINAL_FIELD_X/Y} implied the
+     * HIVE was only 23.2 in from the start pose -- close enough that at the 62-degree hood the
+     * ball would still be CLIMBING when it arrived, which no RPM can fix.
+     *
+     * <p>The team then put a tape measure on it: the real floor distance from the muzzle to the
+     * upward CELL at the start pose is <b>43 in</b>. The constant was 20 inches wrong, not the
+     * geometry. At 43 in the ball arrives <b>34 degrees descending</b> -- 4 degrees off the tube's
+     * axis -- at about 1690 rpm. That is a good shot, and it is the only distance on this route
+     * anyone has actually measured.
+     *
+     * <p>So the shot is taken where we KNOW it works. The clear pose is 22 in further along field
+     * Y and nobody has measured its distance; at the 62-degree hood the usable window closes at
+     * about 76 in (set by the CELL's 14 in vertical opening over a 12 in deep tube), so a clear
+     * pose that happens to land beyond that would silently stop scoring. Measured beats inferred.
      *
      * <h2>Why three shots and not four</h2>
      * Field setup stages <b>3 NECTAR in each upward-facing CELL</b> (TU13 10.3.1), so three
-     * pre-loads tip it. Firing the fourth into the same CELL before it tips just adds to a pile
-     * that is about to be dumped on the floor.
+     * pre-loads tip it. A fourth into the same CELL before it tips just joins a pile that is about
+     * to be dumped on the floor.
      *
      * <h2>Why the tracker is reset after the tip</h2>
-     * A tip swaps which CELL faces up, and they are DIFFERENT APRILTAG CLUSTERS -- RED SCORING and
-     * RED AUDIENCE are the two CELLS of the one red HIVE (TU13 9.2: "Each HIVE consists of 2
-     * CELLS"). HiveTracker deliberately locks onto one cluster and ignores the other, so without
-     * {@code resetEstimate()} it would keep aiming at the CELL that just rotated away, downward
-     * and empty. Nothing else in the code would notice.
+     * A tip swaps which CELL faces up, and the two CELLS of one HIVE are DIFFERENT APRILTAG
+     * CLUSTERS -- RED SCORING and RED AUDIENCE (TU13 9.2: "Each HIVE consists of 2 CELLS").
+     * HiveTracker deliberately locks onto one cluster and ignores the other, so without
+     * {@code resetEstimate()} the turret would keep aiming at the CELL that had just rotated away,
+     * downward and empty, and nothing in the code would notice.
      *
      * <h2>Why there is no second tip</h2>
-     * There is <b>one HIVE per alliance</b> (TU13 9.2), and the CELL that comes up after a tip
-     * comes up EMPTY -- the NECTAR that made the first tip cheap went to the floor with it. A
-     * second tip therefore needs the full count with no NECTAR help, from a robot that has one
-     * POLLEN left and 4 more in its GARDEN, under G407's limit of 4 CONTROLLED at a time. That is
-     * two collection trips in the 20 seconds that remain. The spare clock is better spent arriving
-     * in the LOADING ZONE already loaded, which turns into a TELEOP tip instead.
+     * There is one HIVE per alliance (TU13 9.2) and the CELL that comes up after a tip comes up
+     * EMPTY -- the NECTAR that made the first tip cheap went to the floor with it. A second tip
+     * needs the full count with no NECTAR help, from a robot with one POLLEN left and 4 more in
+     * its GARDEN, under G407's limit of 4 CONTROLLED at a time. That is two collection trips in
+     * the 20 seconds that remain. The spare clock is better spent arriving in the LOADING ZONE
+     * already loaded, which turns into a TELEOP tip instead.
      */
     private Command routine() {
         return sequential(
-                label("1 clear the HIVE and LEAVE"),
-                drive(startPose(), clearPose()),
-
-                label("2 tip: " + SHOTS_FOR_TIP + " POLLEN"),
+                label("1 tip: " + SHOTS_FOR_TIP + " POLLEN from the start pose"),
                 // race: whichever finishes first ends the phase. The volley normally wins; the
-                // timer wins if vision never acquires or the flywheel never settles -- and LEAVE
-                // is already banked by this point, which is the main reason it moved up.
+                // timer wins if vision never acquires or the flywheel never settles, and the
+                // robot still LEAVEs and PARKs for 8.
                 race(
                         sequential(
                                 feeder.resetCountCommand(),
@@ -406,13 +412,13 @@ public abstract class TipAuto extends OpMode {
                         waitMs(SHOOT_BUDGET_MS)),
                 instant(feeder::cancelQueued),
 
-                label("3 let the HIVE finish tipping"),
+                label("2 let the HIVE finish tipping"),
                 waitMs(TIP_SETTLE_MS),
 
                 // The other CELL is facing up now, and it is a different tag cluster.
                 instant(hiveTracker::resetEstimate),
 
-                label("4 spare POLLEN into the fresh CELL"),
+                label("3 spare POLLEN into the fresh CELL"),
                 race(
                         sequential(
                                 waitUntil(aim::isReadyToFire),
@@ -421,11 +427,14 @@ public abstract class TipAuto extends OpMode {
                         waitMs(SPARE_BUDGET_MS)),
                 instant(feeder::cancelQueued),
 
-                label("5 park, intake running"),
-                // Free: the robot has to drive back anyway, so it sweeps whatever is in its path
-                // and ends AUTO already loaded. G407 caps CONTROL at 4 SCORING ELEMENTS and the
-                // robot has at most 1 left, so picking up 3 more cannot violate it.
+                label("4 clear the HIVE and LEAVE"),
+                // Intake on from here: the robot has to drive anyway, so it sweeps whatever is in
+                // its path and ends AUTO already loaded, which turns into a TELEOP tip instead of
+                // a wasted cycle. G407 caps CONTROL at 4 and the robot has at most 1 left.
                 instant(() -> feeder.manualIntake(Intake.MAIN_POWER)),
+                drive(startPose(), clearPose()),
+
+                label("5 park"),
                 drive(clearPose(), parkPose()),
 
                 label("DONE"),
