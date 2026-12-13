@@ -110,6 +110,34 @@ more easily, since the robot is already clear before the POLLEN go in.
 **Balls score zero in autonomous.** The AUTO column is HIVE TIP 20, PARK 5, LEAVE 3 — and nothing
 else. 28 is the per-robot maximum.
 
+### The timeline, simulated
+
+Pedro's own tuned limits (44 in/s strafe, 70 in/s² natural deceleration) make a 22 in strafe a
+triangular profile peaking at 36 in/s — 1.23 s of motion plus about 0.4 s of settling.
+
+| Phase | Duration | Clock |
+|---|---|---|
+| Strafe to the clear pose (**LEAVE banked**) | 1.63 s | 0.0 → 1.6 |
+| Turret and flywheel settle | 0.25 s | 1.6 → 1.9 |
+| Volley, 4 balls with recovery gating | 1.11 s | 1.9 → 3.0 |
+| Strafe back to park | 1.63 s | 3.0 → 4.6 |
+| **Total** | **4.6 s** | **of 30** |
+
+**25 seconds of slack.** The `SHOOT_BUDGET_MS` and `DRIVE_BUDGET_MS` figures in the code are
+ceilings, not durations — they exist so a failure cannot hang the match, and at 11 s and 6.5 s they
+are many times what the phases actually need.
+
+Do not try to "use" the slack. Balls score nothing in auto, and a second HIVE tip is not available:
+tipping rotates an **empty** CELL upward, and that one needs the full 8 POLLEN.
+
+### The strafe is only possible because the turret leads
+
+During the move the HIVE's bearing swings 17° and the robot passes it at up to 36 in/s, so the
+**line-of-sight rate peaks near 64°/s**. The turret tracks that using the feedforward added on
+2026-12-11, needing 0.73 of the 0.85 power available. Without it a proportional loop would lag by
+`64 / KP_RATE` ≈ **26°**, which is close to the edge of the camera's 35° half-field — so the tag
+would likely drop out mid-strafe and have to be re-acquired at the clear pose.
+
 The reason three shots is enough: setup stages **3 NECTAR in your upward CELL**, you start with
 **4 POLLEN**, and the HIVE is calibrated to tip at **3 POLLEN + 3 NECTAR** (Event Field Setup Guide
 §12). So three pre-loads tip it with no collecting at all, and the fourth is your spare.
