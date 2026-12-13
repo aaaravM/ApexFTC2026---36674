@@ -1307,13 +1307,26 @@ public final class RobotConstants {
          * the memory feature work: {@code getFireDriftBudgetIn()} stays positive at every range
          * instead of collapsing past 80 in, and it is now 5.2-7.3 in rather than 2.7.
          */
-        public static final double FIRE_SHARE_IN = 5.24;
+        // 2026-12-13: 5.24 -> 3.5 in. The equal split against the CELL's full acceptance is the
+        // right number for "will it go in at all", but the team wants it CENTRED so the ball
+        // bounces and stays rather than catching the straps at the edge. 3.5 in aims at the
+        // middle while leaving the memory a workable budget.
+        public static final double FIRE_SHARE_IN = 3.5;
 
         /** Floor on the scheduled fire band. Below this the turret cannot reliably settle. */
         public static final double FIRE_TOL_MIN_RAD = Math.toRadians(1.0);
 
         /** Ceiling on it, so a very close shot cannot open the gate arbitrarily wide. */
-        public static final double FIRE_TOL_MAX_RAD = Math.toRadians(3.0);
+        // 2026-12-13: 3.0 -> 2.0 deg. "aim more to the middle so the ball can actually bounce
+        // and stay in -- when its in the corner its not hitting the actual thing but the straps
+        // around the bin."
+        //
+        // That is a real distinction the acceptance arithmetic misses: a ball that technically
+        // clears the opening but arrives near a corner hits the webbing instead of dropping in.
+        // The old 3.0 deg cap allowed 3.4 in off centre at 65 in; 2.0 allows 2.3 in. Affordable
+        // only because the turret now SETTLES at 1.2 deg (see KP_RATE) -- before that, a 2 deg
+        // gate would simply never have opened.
+        public static final double FIRE_TOL_MAX_RAD = Math.toRadians(2.0);
 
         /** Sweep speed while searching for the HIVE: slow enough that the camera catches it. */
         public static final double SCAN_RATE_RAD_S = Math.toRadians(45);
@@ -1696,7 +1709,22 @@ public final class RobotConstants {
          * Absolute ceiling on the memory, seconds. A backstop only -- the drift proxy is the real
          * gate. Long, because for a fixed target time alone is not what invalidates the estimate.
          */
-        public static final double MEMORY_MAX_SEC = 30.0;
+        // 2026-12-13: 30 -> 150 s, i.e. longer than a whole match, which makes it a backstop
+        // rather than a gate. "dont make some stupid memory system that uses the time it is
+        // looking at it and stuff like that, ill break when we switch sides and shoot on the
+        // other side after a tip."
+        //
+        // That instinct is right and the design already follows it. What invalidates the memory
+        // is DISTANCE DRIVEN and ROTATION TURNED since the last sighting (getDriftLateralIn),
+        // not a clock -- because the HIVE does not move, so a robot that has not moved has a
+        // perfect memory however long it has been. The only honest time term is IMU bias, and
+        // that is already inside the drift proxy as HEAD_DRIFT_PER_SEC.
+        //
+        // Switching targets does not go through this at all: a tip swaps which CELL faces up,
+        // which is a DIFFERENT TAG CLUSTER, and HiveTracker drops the estimate the moment the
+        // locked cluster changes. TipAuto also calls resetEstimate() straight after the tip. So
+        // shooting the other side after a tip re-acquires from scratch, as it should.
+        public static final double MEMORY_MAX_SEC = 150.0;
 
         /** Lateral error, inches, per inch of path driven since the latch (wheel slip, pod slip). */
         public static final double POS_DRIFT_PER_INCH = 0.020;

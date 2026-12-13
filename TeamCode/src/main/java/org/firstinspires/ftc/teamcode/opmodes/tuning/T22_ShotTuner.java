@@ -75,6 +75,10 @@ public class T22_ShotTuner extends OpMode {
     private long dipStartNano;
     private double dipMin, dipTarget;
     private final double[] recMs = new double[4], recDrop = new double[4];
+    // Captured at the instant each ball hits the wheel, so a miss can be blamed on the right
+    // thing: the aim, or the speed. Without these you are guessing which one moved.
+    private final double[] recAimDeg = new double[4], recRpmErr = new double[4];
+    private final double[] recSpeed = new double[4];
     private int recCount;
 
     @Override
@@ -245,6 +249,11 @@ public class T22_ShotTuner extends OpMode {
         long now = System.nanoTime();
         if (!inDip && target - rpm > 100) {
             inDip = true; dipStartNano = now; dipMin = rpm; dipTarget = target;
+            // Snapshot the moment of release.
+            int j = recCount % recMs.length;
+            recAimDeg[j] = turret.getErrorDeg();
+            recRpmErr[j] = rpm - target;
+            recSpeed[j] = odometry.getSpeed();
         } else if (inDip) {
             dipMin = Math.min(dipMin, rpm);
             if (Math.abs(rpm - dipTarget) < 40 || (now - dipStartNano) > 2_000_000_000L) {
@@ -274,11 +283,14 @@ public class T22_ShotTuner extends OpMode {
                 shooter.getCurrentRpm() - shooter.getTargetRpm());
         telemetry.addData("POWER   ", "%.3f = F %.3f + P %+.3f   %.1f V", shooter.getPower(),
                 shooter.getFfPower(), shooter.getPPower(), shooter.getBatteryVolts());
-        telemetry.addLine("--- EACH BALL (newest first) ---");
+        telemetry.addLine("--- EACH BALL AS IT LEFT (newest first) ---");
+        telemetry.addLine("  aim = turret error, rpm = how far off speed, in/s = robot speed");
         if (recCount == 0) telemetry.addLine("  (shoot to measure)");
         for (int k = 0; k < Math.min(recCount, recMs.length); k++) {
             int i = (recCount - 1 - k) % recMs.length;
-            telemetry.addLine(String.format("  dropped %4.0f rpm, back in %4.0f ms", recDrop[i], recMs[i]));
+            telemetry.addLine(String.format(
+                    "  aim %+4.1f deg | rpm %+4.0f | %3.0f in/s | dropped %4.0f, back %4.0f ms",
+                    recAimDeg[i], recRpmErr[i], recSpeed[i], recDrop[i], recMs[i]));
         }
         telemetry.addData("LAST    ", feeder.getLastBurstEnd());
         telemetry.addLine("--- SETTINGS (CIRCLE pick, TRIANGLE up, SQUARE down) ---");
