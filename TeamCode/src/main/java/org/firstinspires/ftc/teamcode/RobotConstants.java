@@ -142,6 +142,12 @@ public final class RobotConstants {
         public static boolean REVERSED    = false;
         /** How fast the servo moves between spots, in degrees per second. 0 = as fast as it can. */
         public static double MOVE_DEG_PER_SEC = 0;
+
+        // Used only when "flower" is configured as a Continuous Rotation servo (it spins).
+        public static double FAST_POWER     = 1.0;
+        public static double MEDIUM_POWER   = 0.6;
+        public static double SLOW_POWER     = 0.3;
+        public static double BACKWARD_POWER = -0.6;
     }
 
     // ==========================================================================================

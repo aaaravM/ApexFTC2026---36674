@@ -3,7 +3,9 @@ package org.firstinspires.ftc.teamcode.opmodes.tuning;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.PwmControl;
 import com.qualcomm.robotcore.hardware.Servo;
@@ -62,6 +64,11 @@ public class T24_FlowerIntakeTest extends OpMode {
     private Feeder feeder;
     private Servo flower;
     private ServoImplEx flowerEx;     // null if the SDK gave us a plain Servo
+    /** Used instead when "flower" is configured as a Continuous Rotation servo: then it spins, and the spots are powers. */
+    private CRServo flowerCr;
+    private boolean cr = false;
+    private static final String[] CR_SPOTS = {"FAST", "MEDIUM", "SLOW", "BACKWARD"};
+    private static final double[] CR_STEPS = {0.01, 0.02, 0.05, 0.10, 0.20};
     private DcMotorEx intakeMotor;    // current readout only
     private final Gamepad prev = new Gamepad();
 
@@ -93,11 +100,27 @@ public class T24_FlowerIntakeTest extends OpMode {
 
         flower = hardwareMap.tryGet(Servo.class, RobotConstants.Names.FLOWER);
         if (flower instanceof ServoImplEx) flowerEx = (ServoImplEx) flower;
+        if (flower == null) {
+            flowerCr = hardwareMap.tryGet(CRServo.class, RobotConstants.Names.FLOWER);
+            cr = flowerCr != null;
+        }
 
-        spots[0] = RobotConstants.Flower.STOW_POS;
-        spots[1] = RobotConstants.Flower.INTAKE_POS;
-        spots[2] = RobotConstants.Flower.HOLD_POS;
-        spots[3] = RobotConstants.Flower.EXTRA_POS;
+        if (cr) {
+            spots[0] = RobotConstants.Flower.FAST_POWER;
+            spots[1] = RobotConstants.Flower.MEDIUM_POWER;
+            spots[2] = RobotConstants.Flower.SLOW_POWER;
+            spots[3] = RobotConstants.Flower.BACKWARD_POWER;
+            spot = 0;
+            lastSpot = 1;
+            flowerCr.setDirection(RobotConstants.Flower.REVERSED
+                    ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
+            flowerCr.setPower(0);
+        } else {
+            spots[0] = RobotConstants.Flower.STOW_POS;
+            spots[1] = RobotConstants.Flower.INTAKE_POS;
+            spots[2] = RobotConstants.Flower.HOLD_POS;
+            spots[3] = RobotConstants.Flower.EXTRA_POS;
+        }
         for (int i = 0; i < SPEEDS.length; i++)
             if (SPEEDS[i] == RobotConstants.Flower.MOVE_DEG_PER_SEC) speedIdx = i;
 
@@ -109,10 +132,12 @@ public class T24_FlowerIntakeTest extends OpMode {
         telemetry.setDisplayFormat(Telemetry.DisplayFormat.MONOSPACE);
         telemetry.setMsTransmissionInterval(100);
         telemetry.addLine("T24 FLOWER INTAKE TEST. Press START.");
-        if (flower == null) {
+        if (flower == null && !cr) {
             telemetry.addLine("!! No servo named 'flower' in the robot config.");
             telemetry.addLine("   Add it: Control Hub > Servos > port 0 > type Servo, name flower");
         } else {
+            telemetry.addLine(cr ? "'flower' is a CONTINUOUS servo: it SPINS, spots are powers."
+                                 : "'flower' is a POSITION servo: spots are angles.");
             telemetry.addLine("The servo stays OFF until you press SHARE.");
         }
         telemetry.update();
@@ -174,7 +199,9 @@ public class T24_FlowerIntakeTest extends OpMode {
 
     private void buttons(long now) {
         // Servo on/off
-        if (gamepad1.back && !prev.back && flower != null) {
+        if (gamepad1.back && !prev.back && cr) {
+            servoOn = !servoOn;
+        } else if (gamepad1.back && !prev.back && flower != null) {
             servoOn = !servoOn;
             if (servoOn) {
                 if (flowerEx != null) flowerEx.setPwmEnable();
@@ -205,7 +232,9 @@ public class T24_FlowerIntakeTest extends OpMode {
             }
         }
         if (dir != 0) {
-            spots[spot] = Math.max(0, Math.min(1, round3(spots[spot] + dir * STEPS[stepIdx])));
+            spots[spot] = cr
+                    ? Math.max(-1, Math.min(1, round3(spots[spot] + dir * CR_STEPS[stepIdx])))
+                    : Math.max(0, Math.min(1, round3(spots[spot] + dir * STEPS[stepIdx])));
         }
 
         // Settings
@@ -239,30 +268,41 @@ public class T24_FlowerIntakeTest extends OpMode {
             case 3: RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER =
                     clipPower(RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER + ch * 0.05); break;
             case 4:
+                if (cr) break;   // a spinning servo has no angle range
                 RobotConstants.Flower.WIDE_RANGE = !RobotConstants.Flower.WIDE_RANGE;
                 if (flower != null) applyRangeAndDirection();
                 break;
             default:
                 RobotConstants.Flower.REVERSED = !RobotConstants.Flower.REVERSED;
                 if (flower != null) applyRangeAndDirection();
+                if (cr) flowerCr.setDirection(RobotConstants.Flower.REVERSED
+                        ? DcMotorSimple.Direction.REVERSE : DcMotorSimple.Direction.FORWARD);
                 break;
         }
     }
 
     private void score(boolean got) {
-        double pos = Double.isNaN(commanded) ? spots[spot] : commanded;
+        double pos = (cr || Double.isNaN(commanded)) ? spots[spot] : commanded;
         long key = Math.round(pos / LOG_BUCKET);
         int[] s = scores.get(key);
         if (s == null) { s = new int[2]; scores.put(key, s); }
         if (got) s[0]++;
         s[1]++;
-        lastScore = String.format("%s at %.3f (%.0f deg)", got ? "GOT IT" : "MISSED", key * LOG_BUCKET,
-                deg(key * LOG_BUCKET));
+        lastScore = String.format("%s at %s", got ? "GOT IT" : "MISSED", label(key * LOG_BUCKET));
         gamepad1.rumble(got ? 150 : 400);
+    }
+
+    /** "0.620  186 deg" for a position servo, "power +0.60" for a spinning one. */
+    private String label(double v) {
+        return cr ? String.format("power %+.2f", v) : String.format("%.3f %4.0f deg", v, deg(v));
     }
 
     /** Moves the servo toward the chosen spot, at MOVE SPEED (or straight there if 0). */
     private void moveServo(double dt) {
+        if (cr) {
+            flowerCr.setPower(servoOn ? spots[spot] : 0);
+            return;
+        }
         if (flower == null || !servoOn) return;
         double target = spots[spot];
         double speed = RobotConstants.Flower.MOVE_DEG_PER_SEC;
@@ -282,19 +322,26 @@ public class T24_FlowerIntakeTest extends OpMode {
 
     private String settingValue(int i) {
         switch (i) {
-            case 0: return String.format("%.3f  (%.1f deg)", STEPS[stepIdx], deg(STEPS[stepIdx]));
-            case 1: return SPEEDS[speedIdx] == 0 ? "fastest" : String.format("%.0f deg/s", SPEEDS[speedIdx]);
+            case 0: return cr ? String.format("power %.2f", CR_STEPS[stepIdx])
+                              : String.format("%.3f  (%.1f deg)", STEPS[stepIdx], deg(STEPS[stepIdx]));
+            case 1: return cr ? "(only for a position servo)"
+                    : SPEEDS[speedIdx] == 0 ? "fastest" : String.format("%.0f deg/s", SPEEDS[speedIdx]);
             case 2: return String.format("%.0f%%", Intake.MAIN_POWER * 100);
             case 3: return String.format("%.0f%% (while intaking)", RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER * 100);
-            case 4: return RobotConstants.Flower.WIDE_RANGE ? "WIDE (500-2500us, ~300 deg)" : "NORMAL (600-2400us, ~270 deg)";
+            case 4: if (cr) return "(only for a position servo)";
+                    return RobotConstants.Flower.WIDE_RANGE ? "WIDE (500-2500us, ~300 deg)" : "NORMAL (600-2400us, ~270 deg)";
             default: return RobotConstants.Flower.REVERSED ? "REVERSED" : "FORWARD";
         }
     }
 
     private void screen(long now) {
-        if (flower == null) {
+        if (flower == null && !cr) {
             telemetry.addLine("!! No servo named 'flower' in the robot config.");
             telemetry.addLine("   Control Hub > Servos > port 0 > type Servo, name flower");
+        } else if (cr) {
+            telemetry.addLine(servoOn
+                    ? String.format("FLOWER (spinning servo)  ON  power %+.2f", spots[spot])
+                    : "FLOWER (spinning servo)  OFF  -> press SHARE to spin");
         } else if (!servoOn) {
             telemetry.addLine("FLOWER SERVO  OFF (limp)   -> press SHARE to turn on");
         } else {
@@ -302,10 +349,11 @@ public class T24_FlowerIntakeTest extends OpMode {
             telemetry.addData("FLOWER SERVO", "ON  %.3f  (%.0f deg)%s", commanded, deg(commanded),
                     moving ? String.format("  moving -> %.3f", spots[spot]) : "");
         }
-        telemetry.addLine("--- SPOTS (D-pad L/R pick, up/down move, CROSS = last) ---");
-        for (int i = 0; i < SPOTS.length; i++) {
-            telemetry.addLine(String.format("%s %-7s %.3f  %4.0f deg", i == spot ? ">>" : "  ", SPOTS[i],
-                    spots[i], deg(spots[i])));
+        String[] names = cr ? CR_SPOTS : SPOTS;
+        telemetry.addLine(cr ? "--- SPEEDS (D-pad L/R pick, up/down change, CROSS = last) ---"
+                             : "--- SPOTS (D-pad L/R pick, up/down move, CROSS = last) ---");
+        for (int i = 0; i < names.length; i++) {
+            telemetry.addLine(String.format("%s %-8s %s", i == spot ? ">>" : "  ", names[i], label(spots[i])));
         }
 
         // Intake readout: a jam shows as high current
@@ -335,18 +383,25 @@ public class T24_FlowerIntakeTest extends OpMode {
             if (shown++ == 5) break;
             int[] s = e.getValue();
             double pos = e.getKey() * LOG_BUCKET;
-            telemetry.addLine(String.format("  %.3f %4.0f deg   %2d/%-2d  %3.0f%%", pos, deg(pos), s[0], s[1],
+            telemetry.addLine(String.format("  %-16s  %2d/%-2d  %3.0f%%", label(pos), s[0], s[1],
                     100.0 * s[0] / s[1]));
         }
-        if (scores.isEmpty()) telemetry.addLine("  (no tries yet: aim for 5+ tries per angle)");
+        if (scores.isEmpty()) telemetry.addLine("  (no tries yet: aim for 5+ tries per setting)");
 
         telemetry.addLine("--- PASTE into RobotConstants.Flower ---");
-        telemetry.addLine(String.format("STOW_POS=%.3f INTAKE_POS=%.3f", spots[0], spots[1]));
-        telemetry.addLine(String.format("HOLD_POS=%.3f EXTRA_POS=%.3f", spots[2], spots[3]));
-        telemetry.addLine(String.format("WIDE_RANGE=%b REVERSED=%b MOVE_DEG_PER_SEC=%.0f",
-                RobotConstants.Flower.WIDE_RANGE, RobotConstants.Flower.REVERSED,
-                RobotConstants.Flower.MOVE_DEG_PER_SEC));
-        telemetry.addLine("Servo humming while still = pushing on something. Back off a step.");
+        if (cr) {
+            telemetry.addLine(String.format("FAST_POWER=%.2f MEDIUM_POWER=%.2f", spots[0], spots[1]));
+            telemetry.addLine(String.format("SLOW_POWER=%.2f BACKWARD_POWER=%.2f", spots[2], spots[3]));
+            telemetry.addLine(String.format("REVERSED=%b", RobotConstants.Flower.REVERSED));
+            telemetry.addLine("Want ANGLES instead? Set the servo to position mode + config type Servo.");
+        } else {
+            telemetry.addLine(String.format("STOW_POS=%.3f INTAKE_POS=%.3f", spots[0], spots[1]));
+            telemetry.addLine(String.format("HOLD_POS=%.3f EXTRA_POS=%.3f", spots[2], spots[3]));
+            telemetry.addLine(String.format("WIDE_RANGE=%b REVERSED=%b MOVE_DEG_PER_SEC=%.0f",
+                    RobotConstants.Flower.WIDE_RANGE, RobotConstants.Flower.REVERSED,
+                    RobotConstants.Flower.MOVE_DEG_PER_SEC));
+            telemetry.addLine("Servo humming while still = pushing on something. Back off a step.");
+        }
         telemetry.update();
     }
 
@@ -357,5 +412,6 @@ public class T24_FlowerIntakeTest extends OpMode {
         feeder.manualTransfer(0);
         shooter.stop();
         if (flowerEx != null) flowerEx.setPwmDisable();
+        if (flowerCr != null) flowerCr.setPower(0);
     }
 }
