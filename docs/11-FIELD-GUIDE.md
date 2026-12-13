@@ -65,42 +65,80 @@ Driver Station → the dropdown on the **right** (TeleOp) → **`T24 Flower Inta
 
 The flower servo is **off** at this point and will not move.
 
+### ⚠ Do this before you press SHARE
+
+**Fold the flower up by hand**, roughly to where you want STOW to be — tucked in, nothing
+sticking out.
+
+This matters. The servo has no way of knowing where it currently is. The moment you press SHARE it
+drives **hard** to the STOW position in the code. If the arm is somewhere it cannot swing from,
+it pushes against the stop and **stalls** — which on a torque servo strips gears or cooks the
+motor in seconds.
+
+**If you press SHARE and it strains, grinds, or stops dead: press SHARE again immediately.** That
+kills the servo's power instantly. Then fold it closer to STOW by hand and try again.
+
 ### Part A — check the four positions
 
-1. **Press SHARE.** The flower moves. The top of the screen shows a name: `STOW`, `INTAKE`,
-   `HOLD` or `EXTRA`.
-2. **Press D-pad RIGHT** to go to the next position. Press it four times to see all four.
-3. For each one, look at the flower and ask:
+1. **Press SHARE.** The flower goes to **STOW**. The screen shows `STOW`.
+2. **Press D-pad RIGHT** to step to the next position. The four cycle:
+   `STOW → INTAKE → HOLD → EXTRA → STOW …`
+3. For each one, look at the flower:
 
 | Position | Should look like |
 |---|---|
-| **STOW** | folded fully up and out of the way, nothing sticking out |
-| **INTAKE** | down at floor level, where it could scoop a ball |
-| **HOLD** | part way up, like it is carrying a ball |
-| **EXTRA** | a spare position — ignore it unless you want it |
+| **STOW** | folded fully up and out of the way |
+| **INTAKE** | reaching out at the angle that gets into the FLOWER |
+| **HOLD** | part way, holding a ball |
+| **EXTRA** | a spare angle to try |
 
 4. If one is wrong: **hold D-pad UP** to move it one way, **hold D-pad DOWN** the other. It keeps
-   moving while you hold the button. Let go when it looks right.
-5. **Press CROSS** a few times. This flips between the last two positions you were on. **Watch and
-   listen** — if it strains, buzzes, or something bends, that position is too far. Back it off.
+   moving while you hold. Let go when it looks right.
 
-### Part B — does it actually pick balls up?
+### ⚠ If it moves the WRONG WAY when you press D-pad UP
 
-6. **Press D-pad RIGHT/LEFT until the screen says `INTAKE`.**
-7. **Press R1.** The intake starts running. (Screen says `INTAKE: IN`.)
-8. Drive at a ball using the sticks. The robot moves at half speed in this test.
-9. **If it picked the ball up, pull R2. If it missed, pull L2.** The controller buzzes both times.
-10. Do this about ten times.
-11. If you want to try a different angle: go back to step 4, move the position, and score ten more.
+The servo is wired backwards. Fix it here:
+
+5. **Press CIRCLE** repeatedly until the screen setting says **`DIRECTION`**.
+6. **Press TRIANGLE.** It now says `REVERSED` instead of `FORWARD`.
+7. Try D-pad UP again — it should move the other way now.
+
+### Part B — find the angle that actually works
+
+This is the real point of the test. You are looking for the angle that pulls POLLEN out of a
+FLOWER most reliably.
+
+8. **Drive the robot up to a FLOWER** so the flower intake is where it would be in a match.
+9. **Press D-pad RIGHT/LEFT until the screen says `INTAKE`.**
+10. **Press R1.** Two things happen: the intake starts running, **and the flower moves to the
+    angle you have selected.** One button, one experiment.
+11. Watch what happens for a few seconds.
+12. **Pull R2 if it got a ball. Pull L2 if it did not.** The controller buzzes either way.
+13. Do that about ten times.
+14. **Now change the angle:** hold **D-pad UP** or **DOWN** to move it, then score ten more.
+15. The screen ranks every angle you have tried by how often it worked. **The best one wins.**
+
+### If no single angle works well
+
+16. **Press R3** (click the RIGHT stick in). The screen shows `SWEEP`.
+17. **Press R1** to run the intake. The flower now **rocks back and forth** between the angle you
+    picked and the next one along, about once a second.
+18. Score it the same way with **R2** / **L2**.
+
+Rocking often frees balls that no fixed angle can reach. If sweeping beats every fixed angle,
+say so — the match code should sweep too.
+
+19. **Press R3** again to stop sweeping.
 
 ### Finish
 
-12. **Press SHARE** to switch the servo off.
-13. **📷 PHOTO: the bottom of the screen.** There are lines that look like:
+20. **Press SHARE** to switch the servo off.
+21. **📷 PHOTO: the bottom of the screen**, the lines that look like:
     ```
     STOW_POS = 0.260;  INTAKE_POS = 0.630;  HOLD_POS = 0.500;
     ```
-    Take that photo **only if you changed a position.** If you changed nothing, skip it.
+    Take it **only if you changed something.** Also tell me the best score and whether sweeping
+    beat it.
 
 ### You are done when
 

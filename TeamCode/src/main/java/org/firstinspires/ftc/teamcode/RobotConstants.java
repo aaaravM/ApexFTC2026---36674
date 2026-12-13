@@ -141,6 +141,15 @@ public final class RobotConstants {
         public static boolean WIDE_RANGE  = true;
         /** Flip the servo's direction. */
         public static boolean REVERSED    = false;
+
+        /**
+         * Seconds for one full rock of the flower while sweeping (T24, R3).
+         *
+         * <p>A PERIOD in seconds, not an angular frequency. 1.2 s is about as fast as a torque
+         * servo will follow a full-range rock without the commanded position running away from
+         * where the horn actually is.
+         */
+        public static double SWEEP_PERIOD_SEC = 1.2;
         /** How fast the servo moves between spots, in degrees per second. 0 = as fast as it can. */
         public static double MOVE_DEG_PER_SEC = 0;
 

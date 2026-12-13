@@ -73,7 +73,14 @@ public class T24_FlowerIntakeTest extends OpMode {
     private final Gamepad prev = new Gamepad();
 
     private final double[] spots = new double[4];
-    private int spot = 1, lastSpot = 0;
+    // STOW (index 0), NOT INTAKE. Pressing SHARE commands this position immediately, and a
+    // torque servo given a position it cannot reach drives into the stop and stalls. STOW is the
+    // folded, safe one, so it is the only sane thing to wake up at.
+    private int spot = 0, lastSpot = 1;
+
+    /** R3: while the intake runs, rock the flower between this spot and the next one. */
+    private boolean sweep = false;
+    private double sweepPhaseSec = 0;
     private boolean servoOn = false;
     private double commanded = Double.NaN;   // what the servo is being told right now
     private int setting = 0, stepIdx = 2, speedIdx = 0;
@@ -204,11 +211,22 @@ public class T24_FlowerIntakeTest extends OpMode {
         } else if (gamepad1.back && !prev.back && flower != null) {
             servoOn = !servoOn;
             if (servoOn) {
+                // WAKE UP AT STOW, ALWAYS.
+                //
+                // A position servo has no feedback out, so the instant PWM is enabled it drives
+                // hard to whatever position it is given, from wherever it physically happens to
+                // be. If that position is past a mechanical stop it stalls there, which on a
+                // torque servo means stripped gears or a cooked motor within seconds.
+                //
+                // STOW is the folded, safe position by definition, so that is where it wakes.
+                // Fold the flower roughly to STOW by hand FIRST and the jump is small.
+                spot = 0;
+                lastSpot = 1;
                 if (flowerEx != null) flowerEx.setPwmEnable();
-                commanded = spots[spot];          // nothing tells us where it is, so go straight there
+                commanded = spots[0];
                 flower.setPosition(commanded);
             } else if (flowerEx != null) {
-                flowerEx.setPwmDisable();
+                flowerEx.setPwmDisable();         // instant kill: this is the panic button
             }
         }
 
@@ -247,8 +265,19 @@ public class T24_FlowerIntakeTest extends OpMode {
         if (click(gamepad1.left_trigger, l2)) score(false);
         if (gamepad1.left_stick_button && !prev.left_stick_button) { scores.clear(); lastScore = "cleared"; }
 
-        // Intake
-        if (gamepad1.right_bumper && !prev.right_bumper) intakeOn = !intakeOn;
+        // Intake. R1 also sends the flower to the spot being tested, so one button is the whole
+        // experiment: "run the intake with the flower HERE".
+        if (gamepad1.right_bumper && !prev.right_bumper) {
+            intakeOn = !intakeOn;
+            if (intakeOn && !cr && flower != null && servoOn) goTo(spot);
+        }
+
+        // R3: sweep. Rocking the flower while the intake runs frees balls that a fixed angle
+        // cannot reach -- usually the better answer when no single angle scores well.
+        if (gamepad1.right_stick_button && !prev.right_stick_button) {
+            sweep = !sweep;
+            sweepPhaseSec = 0;
+        }
     }
 
     private void goTo(int s) {
@@ -304,7 +333,22 @@ public class T24_FlowerIntakeTest extends OpMode {
             return;
         }
         if (flower == null || !servoOn) return;
+
+        // SWEEP: while the intake runs, rock between this spot and the next one. The period is in
+        // SECONDS, deliberately -- a constant used as an angular frequency here would give a
+        // period nobody expects and the servo would crawl.
         double target = spots[spot];
+        if (sweep && intakeOn) {
+            sweepPhaseSec += dt;
+            double period = RobotConstants.Flower.SWEEP_PERIOD_SEC;
+            if (period > 0.05) {
+                double other = spots[(spot + 1) % SPOTS.length];
+                double f = 0.5 - 0.5 * Math.cos(2 * Math.PI * sweepPhaseSec / period);
+                target = spots[spot] + f * (other - spots[spot]);
+            }
+        } else {
+            sweepPhaseSec = 0;
+        }
         double speed = RobotConstants.Flower.MOVE_DEG_PER_SEC;
         if (speed <= 0 || Double.isNaN(commanded)) {
             commanded = target;
