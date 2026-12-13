@@ -972,8 +972,22 @@ public final class RobotConstants {
         /** Servo output speed at full power, no load, at the Control Hub's 5 V rail. */
         public static final double SERVO_FREE_RATE_RAD_S = Math.toRadians(562);
 
-        /** Reduction from servo output to turret ring (15:65). */
-        public static final double GEAR_REDUCTION = 65.0 / 15.0;
+        /**
+         * Reduction from servo output to turret ring. <b>COUNTED ON THE ROBOT 2026-12-13: a 26
+         * tooth pinion into a 65 tooth ring, so 2.5:1.</b>
+         *
+         * <p>It was 65/15 = 4.333 here until then, which came from a code comment nobody had
+         * checked against the hardware. That mattered: the reduction sets the ring's physical
+         * speed ceiling, which clamps {@link #RATE_AT_FULL_RAD_S}, and at 4.333 the clamp was
+         * 1.73x too tight -- so a correct measurement would have been silently throttled.
+         *
+         * <p>The giveaway was arithmetic, not inspection. T16 measured 184 deg/s at the ring; at
+         * 4.333:1 that needs 797 deg/s from the servo, which the datasheet only reaches at 7.4 V
+         * and the Control Hub's servo rail is 5 V. At 2.5:1 it needs 460 deg/s, comfortably
+         * inside the 562 deg/s the servo does at 5 V -- and 184 is then 82% of the ring's no-load
+         * ceiling, which is exactly where a loaded mechanism should land.
+         */
+        public static final double GEAR_REDUCTION = 65.0 / 26.0;
 
         /**
          * Hard physical ceiling on the ring's rate: no load, no camera, no friction. Nothing
@@ -1007,7 +1021,16 @@ public final class RobotConstants {
          * over-commands slightly and lets the estimate lag, which vision corrects, whereas too
          * high makes the estimate run away, which vision cannot.
          */
-        private static final double MEASURED_RATE_RAD_S = 1.6;
+        // 2026-12-13: MEASURED ON THE ROBOT. T16 stage 2, a 0.50 s full-power burst turned the
+        // ring 92 degrees = 184 deg/s = 3.21 rad/s. That is 82% of the ring's 225 deg/s no-load
+        // ceiling at the now-correct 2.5:1 reduction, which is a believable figure for a loaded
+        // turret carrying a camera and its service loop.
+        //
+        // The history of this one constant is worth keeping, because it has been wrong twice in
+        // opposite directions: 6.28 (a T16 default accepted without measuring, 2.8x faster than
+        // physically possible), then 1.6 (my datasheet estimate, which was too LOW because the
+        // gear ratio it rested on was wrong). The measurement is what settled it.
+        private static final double MEASURED_RATE_RAD_S = 3.21;
 
         /**
          * {@link #MEASURED_RATE_RAD_S}, clamped to what the hardware can physically do.
@@ -1169,6 +1192,30 @@ public final class RobotConstants {
 
         /** Measured motion under this fraction of the modelled motion counts as "not moving". */
         public static final double STALL_RATIO = 0.25;
+
+        /**
+         * The turret's share of the CELL's error budget, INCHES AT THE TARGET.
+         *
+         * <p>The fire gate used to be a fixed 1.0 degree, which is the wrong shape: one degree is
+         * 1.1 in of miss at 65 in but 2.4 in at 140 in, so a single angle is simultaneously too
+         * strict near and too loose far. Worse, it was the binding constraint on moving shots --
+         * with the line-of-sight feedforward and its latency compensation the aim error while
+         * strafing at 60 in/s settles around 2 in, comfortably inside the CELL's 5.6 in
+         * acceptance, and yet a 1.0 degree gate refused the shot.
+         *
+         * <p>2.72 in is the EQUAL SPLIT of what is left after the ballistic scatter:
+         * sqrt(5.20^2 - 3.50^2) / sqrt(2). Splitting it equally between the turret and odometry
+         * has a pleasing property -- {@code getFireDriftBudgetIn()} then comes out at 2.72 in at
+         * EVERY range instead of collapsing to zero past 80 in, which is what a larger turret
+         * share would have done to the memory feature.
+         */
+        public static final double FIRE_SHARE_IN = 2.72;
+
+        /** Floor on the scheduled fire band. Below this the turret cannot reliably settle. */
+        public static final double FIRE_TOL_MIN_RAD = Math.toRadians(1.0);
+
+        /** Ceiling on it, so a very close shot cannot open the gate arbitrarily wide. */
+        public static final double FIRE_TOL_MAX_RAD = Math.toRadians(3.0);
 
         /** Sweep speed while searching for the HIVE: slow enough that the camera catches it. */
         public static final double SCAN_RATE_RAD_S = Math.toRadians(45);

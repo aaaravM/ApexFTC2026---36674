@@ -266,6 +266,7 @@ public class AimController {
         // proportional turret loop holds a standing error of (sweep rate / KP_RATE) for the whole
         // time the robot is moving -- 13 degrees at 65 in and 40 in/s.
         turret.setTargetRateRadPerSec(solution.valid ? solution.azimuthRateRadPerSec : 0);
+        turret.setTargetRangeIn(dist);
 
         turret.setTargetFieldAngleRad(aimAzimuth + trim, heading);
 

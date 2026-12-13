@@ -117,10 +117,12 @@ public class Turret {
     private final long[] histNano = new long[HIST];
     private final double[] histMotion = new double[HIST];
     private final double[] histHeading = new double[HIST];
+    private final double[] histLos = new double[HIST];
     private int histCount, histHead;
     private double motionRad;       // integral of the commanded turret rate
     private double headingRad;      // integral of the chassis rotation rate
-    private double visionRefMotion, visionRefHeading;
+    private double losRad;          // integral of the target's bearing sweep from TRANSLATION
+    private double visionRefMotion, visionRefHeading, visionRefLos;
 
     // Low-pass state for the heading-rate feedforward. See Turret.HEADING_FF_FILTER.
     private double headingVelFiltRad;
@@ -326,6 +328,24 @@ public class Turret {
      */
     public void setTargetRateRadPerSec(double rateRadPerSec) { targetRateRad = rateRadPerSec; }
 
+    /** How far away the target is, inches. Only used to schedule the fire band. */
+    public void setTargetRangeIn(double rangeIn) { targetRangeIn = rangeIn; }
+
+    /**
+     * The fire band at the current range, radians.
+     *
+     * <p>Scheduled by range rather than fixed, so it always means the same number of INCHES at the
+     * CELL. A fixed angle is the wrong shape: 1 degree is 1.1 in at 65 in and 2.4 in at 140 in.
+     */
+    public double fireToleranceRad() {
+        double r = targetRangeIn;
+        if (!(r > 1)) return RobotConstants.Turret.FIRE_TOL_MIN_RAD;
+        return Range.clip(Math.atan(RobotConstants.Turret.FIRE_SHARE_IN / r),
+                RobotConstants.Turret.FIRE_TOL_MIN_RAD, RobotConstants.Turret.FIRE_TOL_MAX_RAD);
+    }
+
+    private double targetRangeIn;
+
     /** Null when healthy; otherwise what to show the drivers. */
     public String getFaultText() {
         if (stalled) {
@@ -452,13 +472,16 @@ public class Turret {
                 f = Range.clip(f, 0, 1);
                 visionRefMotion = histMotion[idx] + f * (histMotion[nxt] - histMotion[idx]);
                 visionRefHeading = histHeading[idx] + f * (histHeading[nxt] - histHeading[idx]);
+                visionRefLos = histLos[idx] + f * (histLos[nxt] - histLos[idx]);
             } else {
                 visionRefMotion = histMotion[idx];
                 visionRefHeading = histHeading[idx];
+                visionRefLos = histLos[idx];
             }
         } else {
             visionRefMotion = motionRad;
             visionRefHeading = headingRad;
+            visionRefLos = losRad;
         }
     }
 
@@ -468,6 +491,7 @@ public class Turret {
         histNano[histHead] = now;
         histMotion[histHead] = motionRad;
         histHeading[histHead] = headingRad;
+        histLos[histHead] = losRad;
         if (histCount < HIST) histCount++;
     }
 
@@ -520,6 +544,7 @@ public class Turret {
         estAngleRad += lastRateRadPerSec * dt;
         motionRad += lastRateRadPerSec * dt;
         headingRad += headingVelRad * dt;
+        losRad += targetRateRad * dt;
         recordHistory(now);
 
         if (!pwmEnabled) {
@@ -729,8 +754,18 @@ public class Turret {
         // The turret term is an integral of a MODEL (powerToRate x RATE_AT_FULL_RAD_S). That is the
         // one that cannot be trusted to have removed more error than there was, so that is the one
         // that gets clamped -- against the error remaining after the chassis term.
+        // THE TARGET MOVES TOO, and until 2026-12-13 nothing accounted for it.
+        //
+        // The camera-frame bearing is (target bearing in field) - heading - turret angle, so its
+        // rate has THREE terms, and the compensation only had two: it removed the turret's motion
+        // and the chassis's rotation since the shutter opened, but not the sweep caused by the
+        // chassis TRANSLATING past a fixed target. Over a 90 ms camera latency at 20 in/s and
+        // 65 in that sweep is 1.6 degrees -- which was most of the 1.9 degrees of standing error
+        // left after the feedforward, and is why raising KP_RATE did nothing to fix it. A
+        // proportional gain cannot correct a transport delay; only predicting through it can.
+        double losMoved = losRad - visionRefLos;
         double headingMoved = headingRad - visionRefHeading;
-        double resid = visionErrorRad - headingMoved;     // error if the turret had not moved
+        double resid = visionErrorRad + losMoved - headingMoved;
         double turretMoved = motionRad - visionRefMotion;
         double slack = RobotConstants.Turret.MAX_COMP_OVERSHOOT_RAD;
         if (resid >= 0) turretMoved = Range.clip(turretMoved, -slack, resid + slack);
@@ -785,11 +820,12 @@ public class Turret {
     /** On target: inside the stop zone (and, while parked there, until it drifts past RESUME). */
     public boolean isOnTarget() {
         if (isTargetBeyondLimit()) return false;   // parked at a limit, pointing short of it
-        // ALWAYS the tight band. RESUME_RAD exists to stop the turret chattering on the
-        // threshold (see update); using it here as well silently doubled the fire gate to 2 deg
-        // the moment `holding` latched -- 2.3 in of miss at 65 in, for free, on most shots.
+        // RANGE-SCHEDULED, and never RESUME_RAD. RESUME_RAD exists to stop the turret chattering
+        // on the motion threshold (see update); using it here as well silently doubled the fire
+        // gate the moment `holding` latched. And a FIXED angle was the wrong shape in the other
+        // direction -- see fireToleranceRad().
         double e = Math.abs(activeErrorRad());
-        return e < RobotConstants.Turret.TOLERANCE_RAD;
+        return e < fireToleranceRad();
     }
 
     /**

@@ -3,6 +3,7 @@ package org.firstinspires.ftc.teamcode.vision;
 import android.util.Size;
 
 import com.qualcomm.robotcore.hardware.HardwareMap;
+import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
 import org.firstinspires.ftc.robotcore.external.hardware.camera.controls.ExposureControl;
@@ -438,7 +439,13 @@ public class HiveTracker {
      */
     public double getFireDriftBudgetIn() {
         double r = rangeToLatchIn > 0 ? rangeToLatchIn : lastRange;
-        double turretShare = r * Math.tan(RobotConstants.Turret.TOLERANCE_RAD);
+        // The turret's share is now scheduled by range (Turret.fireToleranceRad), so this comes
+        // out at a constant FIRE_SHARE_IN at every distance rather than eating the whole budget
+        // far away. Mirrored here rather than called, to keep HiveTracker free of Turret.
+        double turretShare = Math.min(RobotConstants.Hive.CELL_ACCEPTANCE_IN,
+                r * Math.tan(Range.clip(Math.atan(RobotConstants.Turret.FIRE_SHARE_IN / Math.max(1, r)),
+                        RobotConstants.Turret.FIRE_TOL_MIN_RAD,
+                        RobotConstants.Turret.FIRE_TOL_MAX_RAD)));
         double sq = RobotConstants.Hive.CELL_ACCEPTANCE_IN * RobotConstants.Hive.CELL_ACCEPTANCE_IN
                 - turretShare * turretShare
                 - RobotConstants.Hive.BALLISTIC_SHARE_IN * RobotConstants.Hive.BALLISTIC_SHARE_IN;
