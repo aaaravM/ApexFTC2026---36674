@@ -1187,7 +1187,35 @@ public final class RobotConstants {
          * <p>0.129 measured with T16 on 2026-12-07 (one ramp, turning left). Raise it if repeat
          * ramps from other angles or the other direction come out larger -- keep the largest.
          */
-        public static final double KS = 0.129;
+        // 2026-12-13: 0.129 -> 0.173. MEASURED EIGHT TIMES by the team, at four turret positions
+        // in both directions, as T16 has always told people to do:
+        //
+        //   fwd/left   0.153     qtr-R/left   0.173   <- the largest, and the one that is used
+        //   fwd/right  0.149     qtr-R/right  0.149
+        //   qtr-L/left 0.163     half/left    0.172
+        //   qtr-L/right 0.159    half/right   0.144
+        //
+        // EVERY ONE of them is above the 0.129 that was committed on 2026-12-08 from a single
+        // ramp turning left. The lowest is 12% higher.
+        //
+        // This was about to stop the robot firing at all. KS is the floor of rateToPower, so with
+        // it set BELOW the real breakaway the code sends a power the turret cannot act on: at
+        // 0.129 the commanded power only passes the real 0.173 floor once the aim error exceeds
+        // 1.85 deg, so the turret STALLS at 1.85 deg and can never reach TOLERANCE_RAD = 1.0 deg.
+        // isOnTarget() would never return true and READY would never light.
+        //
+        // It did not show up before today because the fire gate used to be the wider RESUME_RAD
+        // (3.0 deg, and 1.85 is inside that). Tightening the gate to TOLERANCE_RAD on 2026-12-11
+        // is what turned a slow turret into one that cannot finish -- so this pair of changes has
+        // to travel together.
+        //
+        // The LARGEST is used, not the mean, and the asymmetry is why: too high costs a little
+        // extra power at the ring's easy spots, which vision corrects within a loop. Too low means
+        // the turret cannot close the last degree ANYWHERE, which is a lost match.
+        //
+        // Spread is 0.029 across the whole ring, so the ring is mechanically even and there is no
+        // tight spot to chase.
+        public static final double KS = 0.173;
 
         /**
          * Rates below this are not worth breaking stiction for; command zero instead.
