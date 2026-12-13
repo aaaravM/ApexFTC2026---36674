@@ -1161,7 +1161,29 @@ public final class RobotConstants {
         //
         // Simulated across true ring rates from 1.0 to 2.3 rad/s and gear lash from 0 to 5 deg,
         // KP_RATE 4-6 was stutter-free, so 4.0 is inside the flat part of that range.
-        public static double KP_RATE = 4.0;
+        // 2026-12-13, SECOND EDIT TODAY: 4.0 -> 3.0, because the team reported overshoot after
+        // the first one. They are the measurement and I was not.
+        //
+        // Simulated against servo lag, which is the thing I had least evidence for:
+        //
+        //    lag      KP 2.5        KP 4.0        KP 6.0
+        //    0.05 s   no overshoot  no overshoot  no overshoot
+        //    0.10 s   no overshoot  best          0.55 deg past
+        //    0.15 s   no overshoot  1.48 deg past 2.18 deg past
+        //    0.25 s   1.79 past     2.89 past     3.45 past
+        //
+        // So overshoot only appears once the servo lags 0.15 s or more, and at that lag 4.0 is
+        // what produces it. Seeing overshoot on the robot is therefore evidence the servos are
+        // slower than the 0.05 s I assumed.
+        //
+        // 3.0 is the compromise: the smallest error that can move the ring is 0.74 deg against a
+        // 1.2 deg band, so 0.46 deg of margin -- enough to settle, which 2.5 did not have -- while
+        // staying below the gain that overshoots on a slow servo.
+        //
+        // TUNE IT LIVE in T23: press CIRCLE until the setting reads SPEED (KP), then TRIANGLE to
+        // raise or SQUARE to lower. Watch the per-ball aim figures in T22: a standing offset in
+        // one direction is T23's aim table, while swinging either side is this gain.
+        public static double KP_RATE = 3.0;
 
         /**
          * Fastest the turret is asked to turn while AIMING.
