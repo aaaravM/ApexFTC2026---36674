@@ -117,6 +117,31 @@ public final class RobotConstants {
          * last octet 1. Confusing these is the classic setup failure.
          */
         public static final String LIMELIGHT     = "limelight";
+
+        /** Flower intake: torque servo (POSITION mode) on Control Hub servo port 0. */
+        public static final String FLOWER        = "flower";
+    }
+
+    // ==========================================================================================
+    // 1b. FLOWER INTAKE  (torque servo "flower", Control Hub servo port 0)
+    //     Positions are servo positions 0..1. Find them with T24 Flower Intake Test and copy
+    //     the "paste" lines from its screen into here.
+    // ==========================================================================================
+    public static final class Flower {
+        /** Folded up / out of the way. */
+        public static double STOW_POS     = 0.50;
+        /** Down, picking balls up off the floor. */
+        public static double INTAKE_POS   = 0.50;
+        /** Holding balls / handing them to the transfer. */
+        public static double HOLD_POS     = 0.50;
+        /** A spare spot to try something else. */
+        public static double EXTRA_POS    = 0.50;
+        /** true = use the servo's full 500-2500 us pulse (about 300 deg on a goBILDA torque servo). */
+        public static boolean WIDE_RANGE  = true;
+        /** Flip the servo's direction. */
+        public static boolean REVERSED    = false;
+        /** How fast the servo moves between spots, in degrees per second. 0 = as fast as it can. */
+        public static double MOVE_DEG_PER_SEC = 0;
     }
 
     // ==========================================================================================
