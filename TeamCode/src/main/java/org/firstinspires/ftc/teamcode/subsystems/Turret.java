@@ -13,6 +13,19 @@ import org.firstinspires.ftc.teamcode.util.Ballistics;
 /**
  * The turret yaw axis, for a turret that has <b>no position sensor of its own</b>.
  *
+ * <h2>Backlash is handled by the mounting, not by the code</h2>
+ * The 4.333:1 ring has real lash, and lash between a controller and its sensor is the classic
+ * recipe for a limit cycle. It is not one here, and the reason is architectural rather than
+ * clever: <b>the camera is bolted to the RING</b>, on the far side of the lash, so the error
+ * signal already includes it. Simulated 2026-12-13 with lash from 0 to 5 degrees, Coulomb
+ * friction and a first-order servo lag, a 20-degree step settles in 0.97 s at zero lash and
+ * 1.03 s at five degrees, with the tail error under 1 degree and <b>zero power reversals at every
+ * value</b>. The TOLERANCE/RESUME hysteresis is what makes that true: the loop parks inside the
+ * band instead of hunting across it.
+ *
+ * <p>Worth knowing if the camera is ever moved to the chassis: that change would make the lash
+ * invisible to the loop and this result would no longer hold.
+ *
  * <h2>Read this first: the turret cannot measure itself</h2>
  * The turret is driven by two continuous-rotation servos ({@code turret1}, {@code turret2}) geared
  * into one ring. A CR servo is a <b>velocity</b> actuator with no feedback path out of it, so

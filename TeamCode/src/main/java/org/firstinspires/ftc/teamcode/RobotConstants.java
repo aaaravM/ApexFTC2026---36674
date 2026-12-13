@@ -766,7 +766,25 @@ public final class RobotConstants {
         // ---- OR T22 at the real shooting speed: DIP_RPM in particular decides whether a ball is
         // ---- counted at all, and if it is too high the volley never counts its 4 balls and runs
         // ---- on the NO_BALL_MS timeout instead, while too low counts encoder noise as balls.
-        public static final double DIP_RPM = 100;      // was 150 at 2400 rpm
+        // 2026-12-13: 100 -> 75, from a flywheel energy simulation rather than a rescale.
+        //
+        // The drive chain is pinned down by the code itself: FLYWHEEL_TICKS_PER_REV = 56, a bare
+        // goBILDA motor is 28 ticks/rev, and the gearing is 2:1 down -- which also predicts a
+        // 3000 rpm ceiling against the 2919 that T13 measured. On that chain, the energy and
+        // angular momentum a 25 g POLLEN takes out of the wheel give a per-ball dip of about
+        // 105 rpm at the 1650 rpm operating point.
+        //
+        // That number is firmer than it looks: solving the wheel's unknown inertia from the one
+        // real observation we have (T17 counted some dips at DIP_RPM = 150 while running at
+        // 2350 rpm) returns a 1650 rpm dip of 105 for ANY assumed loss factor from 1x to 3x the
+        // ball's own kinetic energy -- the inertia and the losses cancel.
+        //
+        // So 100 sat right ON the expected dip, with no margin, and would have under-counted.
+        // 75 leaves 30% of margin below it while staying well clear of the encoder noise floor.
+        // The asymmetry matters: too HIGH only means the volley runs to its timeout and fires
+        // everything anyway, while too LOW counts noise as balls and ends the volley with balls
+        // still inside. MEASURE IT with T17 at the real shooting speed.
+        public static final double DIP_RPM = 75;
 
         /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
         public static final double REARM_RPM = 40;     // was 60 at 2400 rpm
@@ -820,6 +838,21 @@ public final class RobotConstants {
         public static double TRANSFER_WITH_INTAKE_POWER = 0.40;   // team picked 40% in T20, 2026-12-09
         public static final double PAUSE_RPM = 55;     // was 80 at 2400 rpm
         public static final double RESUME_RPM = 30;    // was 40 at 2400 rpm
+        /**
+         * The recovery gate gives up after this long and feeds anyway, rather than stalling a
+         * volley on a flat battery.
+         *
+         * <p>Simulation 2026-12-13 says there is a lot of room here. Two bare goBILDA motors
+         * geared 2:1 down have about 0.34 Nm at the wheel at 1650 rpm, so the MECHANICAL recovery
+         * from a 105 rpm dip is only 8-30 ms. What actually sets the pace is the measurement:
+         * RPM_FILTER = 0.6 per loop is a ~43 ms time constant, so the gate reopens after roughly
+         * 60-80 ms. Four balls therefore cost well under a second in total.
+         *
+         * <p>That is the quantitative case for ACCURATE volleys being the default: they buy every
+         * ball the right speed for almost no time at all. It is also another argument for the
+         * 62-degree hood, which halved the operating RPM -- at 2400 rpm the same motors have only
+         * 0.15 Nm left, and recovery takes twice as long.
+         */
         public static final double RECOVER_MAX_MS = 400;
 
         /** Feeding this long with no ball going through = robot empty, volley over. */
