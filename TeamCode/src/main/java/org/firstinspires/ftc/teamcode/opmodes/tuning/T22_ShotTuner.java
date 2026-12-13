@@ -166,6 +166,14 @@ public class T22_ShotTuner extends OpMode {
         }
         if (gamepad1.right_bumper && !prev.right_bumper) intakeOn = !intakeOn;
 
+        // L3: lead on/off. This is the decisive test when shots while moving miss to ONE side.
+        // Shoot moving with it ON, then OFF. If OFF is better, the lead is wrong (sign, size, or
+        // the velocity frame). If both miss the same way, it is a static aim offset -- T23's job.
+        if (gamepad1.left_stick_button && !prev.left_stick_button) {
+            aim.setLeadEnabled(!aim.isLeadEnabled());
+            note = aim.isLeadEnabled() ? "Lead ON" : "Lead OFF -- shots aim straight at the HIVE";
+        }
+
         if (click(gamepad1.right_trigger, rt)) {
             if (!aimOn) note = "Aim is OFF -- press CROSS";
             else if (shotPending || feeder.isVolleyActive()) {
@@ -297,6 +305,14 @@ public class T22_ShotTuner extends OpMode {
                 RobotConstants.Feed.WAIT_FOR_RECOVERY ? "ACCURATE" : "FAST",
                 100 * RobotConstants.Feed.TRANSFER_POWER,
                 RobotConstants.Shoot.RECOVERY_BOOST ? "ON" : "off", RobotConstants.Shoot.KP_RECOVER));
+        // The lead, spelled out. A one-sided miss while moving is a LEAD problem, and this is
+        // the line that tells you which way it is leading and whether that is the way you moved.
+        double leadDeg = s.valid ? Math.toDegrees(s.leadAngleRad) : 0;
+        telemetry.addData("MOVING  ", "%4.1f in/s | lead %+4.1f deg %s | %s",
+                odometry.getSpeed(), leadDeg,
+                Math.abs(leadDeg) < 0.3 ? "--" : (leadDeg > 0 ? "LEFT" : "RIGHT"),
+                aim.isLeadEnabled() ? "lead ON (L3)" : "lead OFF (L3)");
+        telemetry.addData("Vel frame", odometry.getVelocityFrameText());
         telemetry.addData("INTAKE  ", intakeOn ? "ON (R1)" : "off (R1)");
         if (!note.isEmpty()) telemetry.addLine(">> " + note);
         telemetry.update();

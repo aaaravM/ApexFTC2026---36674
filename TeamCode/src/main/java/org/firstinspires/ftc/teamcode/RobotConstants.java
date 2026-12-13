@@ -673,7 +673,26 @@ public final class RobotConstants {
          * 65 in, so a completely wrong acceleration estimate can never be worse than having no
          * acceleration term at all -- which is where the code was before.
          */
-        public static final double ACCEL_LEAD_CLAMP_IN_S = 15.0;
+        // 2026-12-13: 15.0 -> 0.0, i.e. THE ACCELERATION LEAD IS OFF.
+        //
+        // The team shot while moving and reported the misses were one-sided: "it went too much to
+        // the left and not to the right". A systematic one-sided miss while moving is a LEAD
+        // error, and this is the newest and least validated term in the lead.
+        //
+        // I justified 15 in/s as "no worse than omitting the term". That was wrong, and the
+        // arithmetic says so: omitting the term costs about 4-7 in at 65 in, while a WRONG
+        // estimate at a 15 in/s clamp injects up to 10.6 in -- bigger than the CELL's 8.6 in
+        // acceptance, and always in one direction. It can be worse than nothing, which is exactly
+        // the failure being described.
+        //
+        // The acceleration comes from differentiating Pinpoint velocity, the noisiest number in
+        // the chain, and nobody has yet printed what it actually reads on a full-stick launch.
+        //
+        // TO RE-ENABLE: print hypot(getFieldAccelX, getFieldAccelY) while driving hard, confirm
+        // it is sane and not biased, then set this to about a third of the peak -- 5.0 is a
+        // sensible first step and is worth 3.5 in at 65 in. Do it only once the stationary shot
+        // is solid, so a regression is attributable.
+        public static final double ACCEL_LEAD_CLAMP_IN_S = 0.0;
 
         /** The team's tested shooting speed (ApexTeleOp / Shoot4Auto). Used by T17. */
         // 2026-12-11: 2350 -> 1900. This is only the PRE-SPIN speed, used before the camera has
@@ -1128,7 +1147,21 @@ public final class RobotConstants {
          * <p>2026-12-08: 2.5, the AIM_KV of the team's working TurretAutoAim (same units: deg/s
          * per deg). 8 was ~3x too snappy for an 18 fps camera and wobbled.
          */
-        public static double KP_RATE = 2.5;
+        // 2026-12-13: 2.5 -> 4.0. THIS IS WHY THE TURRET "KEEPS MOVING".
+        //
+        // The ring's breakaway (KS) varies 0.144-0.173 around the circle and KS is set to the
+        // maximum, so to move at the hardest spot the commanded power has to clear 0.173 by a
+        // real margin. At KP_RATE = 2.5 the smallest aim error that does so is 0.89 deg -- and
+        // TOLERANCE_RAD was 1.0 deg. Eleven hundredths of a degree of margin between "cannot
+        // move" and "stop moving", so noise walked it in and out of the band forever.
+        //
+        // At 4.0 the smallest error that moves is 0.56 deg against a 1.2 deg band: 0.64 deg of
+        // margin, which settles. Raising the gain is the right lever rather than widening the
+        // band, because it buys AUTHORITY near the target instead of giving up accuracy.
+        //
+        // Simulated across true ring rates from 1.0 to 2.3 rad/s and gear lash from 0 to 5 deg,
+        // KP_RATE 4-6 was stutter-free, so 4.0 is inside the flat part of that range.
+        public static double KP_RATE = 4.0;
 
         /**
          * Fastest the turret is asked to turn while AIMING.
@@ -1146,7 +1179,7 @@ public final class RobotConstants {
          * this. Kills twitching on camera noise. 3 deg, as TurretAutoAim's angle hold used.
          */
         // 2026-12-11: 3.0 -> 2.0 deg, keeping 2x TOLERANCE of hysteresis.
-        public static double RESUME_RAD = Math.toRadians(2.0);   // not final: T23 tunes it
+        public static double RESUME_RAD = Math.toRadians(2.4);   // 2x TOLERANCE; T23 tunes it
 
         /** Most the servo power may RISE per loop (smooth starts). Slowing down is instant. */
         // 2026-12-11: 0.08 -> 0.15, and the ramp logic itself was rewritten (see Turret.update).
@@ -1348,7 +1381,10 @@ public final class RobotConstants {
         // the residual aim error: simulated tail error fell from 1.24 deg to 0.84 deg. Affordable
         // only now that MAX_POWER lets the turret actually reach the band instead of crawling at
         // the KS floor.
-        public static double TOLERANCE_RAD = Math.toRadians(1.0);   // not final: T23 tunes it
+        // 2026-12-13: 1.0 -> 1.2 deg, paired with KP_RATE 4.0 above. The invariant to preserve
+        // is that the band must be comfortably WIDER than the smallest error the mechanism can
+        // actually correct, or the loop hunts. See the note on KP_RATE.
+        public static double TOLERANCE_RAD = Math.toRadians(1.2);   // not final: T23 tunes it
 
         /**
          * Output clamp. <b>0.3 is the bring-up value and it is deliberate</b> -- the accepted

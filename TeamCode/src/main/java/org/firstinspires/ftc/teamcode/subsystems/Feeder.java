@@ -403,7 +403,30 @@ public class Feeder {
             }
             int before = shotsFired;
             countDip();
-            if (shotsFired != before) openFeedMs = 0;   // a ball went through: not empty
+            if (shotsFired != before) {
+                openFeedMs = 0;   // a ball went through: not empty
+
+                // STOP THE BELT THE INSTANT A BALL IS COUNTED. This is what fixes "2 then 2".
+                //
+                // volleyGateOpen() below only pauses once the FILTERED rpm has fallen more than
+                // PAUSE_RPM under target. The filter lags ~40 ms, the dip takes time to develop,
+                // and the belt runs at full power the whole while -- so by the time the gate
+                // notices, the next ball is already in the wheel. Two balls leave, then the gate
+                // finally closes, then two more.
+                //
+                // Reacting faster cannot fix that; the belt has to stop BEFORE the next ball
+                // arrives. Counting the ball is the earliest possible signal we have, so the
+                // pause is taken here rather than waiting for a threshold. The existing resume
+                // logic (back within RESUME_RPM, or RECOVER_MAX_MS) still decides when to go on.
+                if (RobotConstants.Feed.WAIT_FOR_RECOVERY && volleyActive && !rapidRequested) {
+                    feedPaused = true;
+                    pausedSinceNano = now;
+                    waitsForWheel++;
+                    waitReason = "wheel recovering";
+                    setFeed(0, 0);
+                    feedOn = false;
+                }
+            }
             if (volleyActive && !rapidRequested) {
                 if (shotsFired >= volleyTarget && volleyLastShotNano < 0) volleyLastShotNano = now;
 
