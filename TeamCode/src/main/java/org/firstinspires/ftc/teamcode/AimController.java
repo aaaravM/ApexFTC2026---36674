@@ -89,6 +89,11 @@ public class AimController {
      */
     public void setAimingEnabled(boolean enabled) { aimingEnabled = enabled; }
 
+    private boolean flywheelEnabled = true;
+    /** false = flywheel off but the turret keeps tracking the HIVE. Nothing fires while off. */
+    public void setFlywheelEnabled(boolean enabled) { flywheelEnabled = enabled; }
+    public boolean isFlywheelEnabled() { return flywheelEnabled; }
+
     public boolean isAimingEnabled() { return aimingEnabled; }
 
     /**
@@ -120,7 +125,7 @@ public class AimController {
         if (!turret.isEnabled()) turret.enable();
 
         // Keep the wheel spinning before the first sighting, so READY comes sooner.
-        if (preSpinRpm > 0 && shooter.getTargetRpm() <= 0) shooter.setTargetRpm(preSpinRpm);
+        if (flywheelEnabled && preSpinRpm > 0 && shooter.getTargetRpm() <= 0) shooter.setTargetRpm(preSpinRpm);
 
         // Which ball are we about to fire? If the sensor sees nothing, keep the flywheel spun up
         // for whatever we last had loaded so the next ball does not wait for a spin-up.
@@ -262,6 +267,10 @@ public class AimController {
             // Hold the last good speed so we are ready the moment we are back in range.
             shooter.setTargetRpm(shooter.getTargetRpm());
         }
+        // Shooter switched off by the gunner: coast the wheel but keep tracking, so the turret
+        // is already on target when it comes back.
+        if (!flywheelEnabled) shooter.idle();
+
         // Cancel the bearing sweep caused by translating past the target. Without this a
         // proportional turret loop holds a standing error of (sweep rate / KP_RATE) for the whole
         // time the robot is moving -- 13 degrees at 65 in and 40 in/s.
@@ -505,6 +514,7 @@ public class AimController {
      */
     public boolean isReadyToFire() {
         return aimingEnabled
+                && flywheelEnabled
                 && !flipping
                 && !turret.isStalled()
                 && assumedBall.canFire()
@@ -528,6 +538,7 @@ public class AimController {
     /** One short line explaining what is blocking the shot, for the driver's telemetry. */
     public String getReadinessText() {
         if (!aimingEnabled) return "AIM OFF";
+        if (!flywheelEnabled) return "SHOOTER OFF (GP2 touchpad turns it on)";
         if (flipping) return "TURRET FLIPPING round to the other side";
         String turretFault = turret.getFaultText();
         if (turretFault != null) return turretFault;

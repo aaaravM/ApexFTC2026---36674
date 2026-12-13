@@ -10,6 +10,7 @@ import org.firstinspires.ftc.teamcode.AimController;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Flower;
 import org.firstinspires.ftc.teamcode.subsystems.Intake;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrive;
 import org.firstinspires.ftc.teamcode.subsystems.Odometry;
@@ -31,7 +32,7 @@ import java.util.List;
  * <h2>Button names</h2>
  * Everything below, and everything on the screen, uses the names PRINTED ON A PS4 PAD, and the
  * code reads the matching alias field. That is deliberate: this file used to tell the gunner to
- * press "CROSS (X)" for auto-aim, while {@code gamepad2.x} is the SQUARE button and was bound to
+ * press "CROSS (X)" for auto-aim, while the SDK field {@code gamepad2.x} is the SQUARE button and was bound to
  * "forget target". Three names for one button and two meanings for "X" is how a driver presses
  * the wrong thing in a match.
  *
@@ -44,6 +45,8 @@ import java.util.List;
  *   CIRCLE          stop intake + belt + cancel a shot
  *   SQUARE          robot- / field-centric
  *   SHARE           field-centric: "the way I am facing now is forward"
+ *   D-pad LEFT      flower DOWN (intake)   D-pad RIGHT   flower UP (stow)
+ *   CROSS           flower HOLD (the in-between spot)
  * </pre>
  * Release the turn stick and the HEADING HOLD keeps the robot pointed where you left it. Touch
  * the stick and it hands the axis straight back. The screen's HOLD line says which.
@@ -62,6 +65,7 @@ import java.util.List;
  *   Right stick     turn turret by hand (auto-aim must be ON)
  *   R1  (HOLD)      transfer up                    L1 (HOLD) transfer back
  *   L3 (stick click) ACCURATE / FAST burst
+ *   TOUCHPAD        SHOOTER on/off -- the flywheel stops, the turret keeps tracking
  *   SHARE           RPM TABLE page (teach RPM per distance)
  * </pre>
  *
@@ -85,6 +89,7 @@ public class ApexAimTeleOp extends OpMode {
     private HiveTracker hiveTracker;
     private AimController aim;
     private Feeder feeder;
+    private Flower flower;
 
     // ---- Driver ----
     private boolean fieldCentric = false;
@@ -95,6 +100,7 @@ public class ApexAimTeleOp extends OpMode {
 
     // ---- Gunner ----
     private boolean aimOn = true;
+    private boolean shooterOn = true;    // GP2 touchpad: flywheel off while the turret keeps tracking
     private boolean shotPending = false;
     private long shotPendingNano;
     private boolean tablePage = false;
@@ -125,8 +131,9 @@ public class ApexAimTeleOp extends OpMode {
         aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
         feeder = new Feeder(hardwareMap, shooter);
         feeder.setAimGate(aim::isAimedForShot);
+        flower = new Flower(hardwareMap);              // does not move until START
 
-        turret.zeroHere();                             // turret MUST be pointing straight forward
+        turret.zeroHere();                            // turret MUST be pointing straight forward
         aim.setAssumedBall(BallType.POLLEN);
         aim.setSearchCentreRad(0);
         aim.setPreSpinRpm(Math.min(RobotConstants.Shoot.DEFAULT_RPM,
@@ -175,6 +182,7 @@ public class ApexAimTeleOp extends OpMode {
         // (Live view is NOT paused any more: with it paused the turret swept and never locked.)
         lastLoopNano = System.nanoTime();
         windowStartNano = lastLoopNano;
+        flower.stow();   // starts folded, so it cannot swing out during the auto-to-teleop transition
         fieldForwardRad = odometry.getHeadingRad();
         drive.resetHeadingHold();
     }
@@ -192,6 +200,7 @@ public class ApexAimTeleOp extends OpMode {
         gunner();
 
         aim.setAimingEnabled(aimOn);
+        aim.setFlywheelEnabled(shooterOn);
         aim.update();
         fire();
         mechanisms();
@@ -272,6 +281,25 @@ public class ApexAimTeleOp extends OpMode {
         if (click(gamepad1.right_trigger, rt1)) intakeMode = intakeMode == 1 ? 0 : 1;
         if (click(gamepad1.left_trigger, lt1))  intakeMode = intakeMode == -1 ? 0 : -1;
 
+        // ---- FLOWER INTAKE: a torque servo in POSITION mode on Control Hub servo port 0 ----
+        //
+        // Three spots, tuned with T24 and stored in RobotConstants.Flower. Grouped on the d-pad
+        // so the driver can find them without looking: LEFT puts it down to pick up, RIGHT folds
+        // it away, CROSS is the in-between hold. It starts STOWED at INIT so it cannot swing out
+        // during the AUTO-to-TELEOP transition and foul something.
+        if (gamepad1.dpad_left && !prev1.dpad_left) {
+            flower.intake();
+            note = "Flower DOWN";
+        }
+        if (gamepad1.dpad_right && !prev1.dpad_right) {
+            flower.stow();
+            note = "Flower UP";
+        }
+        if (gamepad1.cross && !prev1.cross) {
+            flower.hold();
+            note = "Flower HOLD";
+        }
+
         // ---- CIRCLE: stop the mechanisms AND cancel anything the gunner has armed ----
         //
         // The cancel matters: shotPending and an active volley both force the driver's belt power
@@ -291,8 +319,18 @@ public class ApexAimTeleOp extends OpMode {
     // =============================================================================================
 
     private void gunner() {
+        // TOUCHPAD: park the flywheel without losing the lock. Useful between cycles -- the
+        // wheel is the loud, battery-hungry part, and the turret keeps the HIVE tracked so the
+        // next shot does not start by hunting for it.
+        if (gamepad2.touchpad && !prev2.touchpad) {
+            shooterOn = !shooterOn;
+            if (!shooterOn) { shotPending = false; feeder.cancelQueued(); }
+            gamepad2.rumble(shooterOn ? 120 : 400);
+            note = shooterOn ? "Shooter ON" : "Shooter OFF (turret still tracks). Touchpad = on";
+        }
         if (gamepad2.cross && !prev2.cross) {
             aimOn = !aimOn;
+            if (aimOn) shooterOn = true;
             if (!aimOn) { shotPending = false; feeder.cancelQueued(); }
             note = aimOn ? "Auto-aim ON" : "Auto-aim OFF (turret released, flywheel coasting)";
         }
@@ -376,6 +414,8 @@ public class ApexAimTeleOp extends OpMode {
         if (click(gamepad2.right_trigger, rt2)) {
             if (!aimOn) {
                 note = "Auto-aim is OFF. Press CROSS first.";
+            } else if (!shooterOn) {
+                note = "Shooter is OFF. Press the TOUCHPAD first.";
             } else if (shotPending || feeder.isVolleyActive()) {
                 shotPending = false;
                 feeder.cancelQueued();
@@ -532,6 +572,9 @@ public class ApexAimTeleOp extends OpMode {
                 feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
                 transferText);
         telemetry.addData("HOLD    ", drive.getHoldText(odometry.getHeadingRad()));
+        telemetry.addData("SHOOTER ", !aimOn ? "off (auto-aim off, CROSS)"
+                : shooterOn ? "ON  (touchpad = off)" : "OFF (touchpad = on), turret still tracking");
+        telemetry.addData("FLOWER  ", flower.status());
         telemetry.addData("DRIVE   ", "%s | %s",
                 fieldCentric ? "FIELD-centric" : "robot-centric",
                 slowMode ? String.format("SLOW %.0f%%", 100 * RobotConstants.Drive.SLOW_MODE_SCALE)

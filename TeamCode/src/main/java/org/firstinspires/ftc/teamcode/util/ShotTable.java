@@ -52,43 +52,99 @@ public final class ShotTable {
     public static synchronized boolean hasData() { return !points.isEmpty(); }
 
     /**
-     * RPM for a shot of {@code distanceIn} (virtual, horizontal), INCLUDING the trim.
+     * RPM for a shot of {@code distanceIn} (camera-to-tags inches), INCLUDING the trim.
      *
-     * @param physicsRpm the physics answer at this distance (NaN if it has none)
-     * @param physicsAt  physics RPM at any distance, to extend past the ends of the table
+     * <h3>How the RPM is decided (2026-12-11)</h3>
+     * <ul>
+     *   <li>No saved points: pure physics.</li>
+     *   <li>At and between saved points: straight line between them (what actually scored).</li>
+     *   <li>Past the ends: the ballistic curve, with its LAUNCH ANGLE FITTED to all the saved
+     *       points, scaled through the nearest end point. The real shots behave nothing like the
+     *       hood's 78 deg (66 in = 2317, 74 in = 2335: almost flat), so the old unfitted curve
+     *       added ~170 rpm every 8 in past the table. One point: {@code Shoot.RPM_MODEL_PITCH_DEG}.</li>
+     * </ul>
+     *
+     * @param physicsRpm physics answer here (used only when the table is empty)
+     * @param dz         tags height above the camera lens, inches
+     * @param rise       tags height above the muzzle, inches
      */
     public static synchronized double rpmAt(double distanceIn, double physicsRpm,
-                                            java.util.function.DoubleUnaryOperator physicsAt) {
-        return baseRpmAt(distanceIn, physicsRpm, physicsAt) + trimRpm;
+                                            double dz, double rise, BallType ball) {
+        return baseRpmAt(distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
     }
 
-    private static double baseRpmAt(double d, double physicsRpm,
-                                     java.util.function.DoubleUnaryOperator physicsAt) {
+    private static double baseRpmAt(double d, double physicsRpm, double dz, double rise, BallType ball) {
         int n = points.size();
         if (n == 0) return physicsRpm;
 
         double[] first = points.get(0), last = points.get(n - 1);
-        if (d <= first[0]) return extend(first, d, physicsRpm, physicsAt);
-        if (d >= last[0])  return extend(last, d, physicsRpm, physicsAt);
-
-        for (int i = 0; i < n - 1; i++) {
-            double[] a = points.get(i), b = points.get(i + 1);
-            if (d <= b[0]) {
-                double f = (d - a[0]) / (b[0] - a[0]);
-                return a[1] + f * (b[1] - a[1]);
+        if (d >= first[0] && d <= last[0]) {
+            for (int i = 0; i < n - 1; i++) {
+                double[] a = points.get(i), b = points.get(i + 1);
+                if (d <= b[0]) {
+                    double f = (d - a[0]) / (b[0] - a[0]);
+                    return a[1] + f * (b[1] - a[1]);
+                }
             }
+            return last[1];
         }
-        return last[1];
+        double[] end = d < first[0] ? first : last;
+        double pitch = fittedPitchDeg(dz, rise, ball);
+        double mEnd = model(end[0], dz, rise, ball, pitch);
+        double mHere = model(d, dz, rise, ball, pitch);
+        if (Double.isNaN(mEnd) || Double.isNaN(mHere) || mEnd <= 1) return end[1];
+        double r = end[1] * mHere / mEnd;
+        // SAFETY: a fit from points close together cannot know the far-away shape. A fixed-angle
+        // curve turns UP again very close in, and a fit can put that turn anywhere (2 points 8 in
+        // apart put it at 66 in: "50 in needs 3760"). So: closer than the table never needs MORE
+        // than its closest point, farther never LESS than its farthest. Save points there to know.
+        return d < first[0] ? Math.min(r, end[1]) : Math.max(r, end[1]);
     }
 
-    /** Past the end of the table: follow the physics' shape, scaled to match the end point. */
-    private static double extend(double[] end, double d, double physicsRpm,
-                                 java.util.function.DoubleUnaryOperator physicsAt) {
-        double physEnd = physicsAt.applyAsDouble(end[0]);
-        if (Double.isNaN(physicsRpm) || Double.isNaN(physEnd) || physEnd <= 1) return end[1];
-        return end[1] * physicsRpm / physEnd;
+    /** Ballistic RPM shape at camera-to-tags distance k for a launch angle. NaN if unreachable. */
+    public static double model(double k, double dz, double rise, BallType ball, double pitchDeg) {
+        if (k <= Math.abs(dz)) return Double.NaN;
+        return Ballistics.stationaryRpm(Math.sqrt(k * k - dz * dz), rise, ball, pitchDeg);
     }
 
+    // ---- Launch-angle fit, cached ----
+    private static double cacheDz = Double.NaN, cacheRise = Double.NaN, cachePitch = Double.NaN;
+    private static int cacheVersion = -1, version = 0;
+
+    /**
+     * The launch angle that makes the ballistic curve go through the saved points best (least
+     * squares on log RPM, with a free overall scale -- the scale is the transfer efficiency, which
+     * nobody knows either). Fewer than 2 points: {@code Shoot.RPM_MODEL_PITCH_DEG}.
+     */
+    public static synchronized double fittedPitchDeg(double dz, double rise, BallType ball) {
+        if (points.size() < 2) return RobotConstants.Shoot.RPM_MODEL_PITCH_DEG;
+        if (cacheVersion == version && Math.abs(dz - cacheDz) < 1 && Math.abs(rise - cacheRise) < 1) {
+            return cachePitch;
+        }
+        double best = RobotConstants.Shoot.RPM_MODEL_PITCH_DEG, bestErr = Double.MAX_VALUE;
+        for (double p = 30; p <= 85.001; p += 0.25) {
+            double sum = 0, sum2 = 0;
+            int m = 0;
+            boolean ok = true;
+            for (double[] pt : points) {
+                double r = model(pt[0], dz, rise, ball, p);
+                if (Double.isNaN(r) || r <= 1) { ok = false; break; }
+                double e = Math.log(pt[1] / r);
+                sum += e; sum2 += e * e; m++;
+            }
+            if (!ok || m == 0) continue;
+            double err = sum2 - sum * sum / m;   // spread after removing the best scale
+            if (err < bestErr - 1e-12) { bestErr = err; best = p; }
+        }
+        cacheDz = dz; cacheRise = rise; cachePitch = best; cacheVersion = version;
+        return best;
+    }
+
+    /** For the screen: the fitted launch angle with the last geometry seen. */
+    public static synchronized double lastFittedPitchDeg() {
+        return Double.isNaN(cachePitch) || points.size() < 2
+                ? RobotConstants.Shoot.RPM_MODEL_PITCH_DEG : cachePitch;
+    }
     // ---------------------------------------------------------------------------------------------
     // Editing (T18)
     // ---------------------------------------------------------------------------------------------
@@ -102,6 +158,7 @@ public final class ShotTable {
         int at = 0;
         while (at < points.size() && points.get(at)[0] < distanceIn) at++;
         points.add(at, new double[]{distanceIn, rpm});
+        version++;
     }
 
     /** Delete the point nearest this distance. Returns false if the table is empty. */
@@ -112,6 +169,7 @@ public final class ShotTable {
             if (Math.abs(points.get(i)[0] - distanceIn) < Math.abs(points.get(best)[0] - distanceIn)) best = i;
         }
         points.remove(best);
+        version++;
         return true;
     }
 

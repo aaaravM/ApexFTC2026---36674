@@ -117,6 +117,38 @@ public final class RobotConstants {
          * last octet 1. Confusing these is the classic setup failure.
          */
         public static final String LIMELIGHT     = "limelight";
+
+        /** Flower intake: torque servo (POSITION mode) on Control Hub servo port 0. */
+        public static final String FLOWER        = "flower";
+    }
+
+    // ==========================================================================================
+    // 1b. FLOWER INTAKE  (torque servo "flower", Control Hub servo port 0)
+    //     Positions are servo positions 0..1. Find them with T24 Flower Intake Test and copy
+    //     the "paste" lines from its screen into here.
+    // ==========================================================================================
+    public static final class Flower {
+        // 2026-12-13: from T24 on the robot (WIDE range, FORWARD).
+        /** Folded up / out of the way. (78 deg) */
+        public static double STOW_POS     = 0.260;
+        /** Down, picking balls up off the floor. (189 deg) */
+        public static double INTAKE_POS   = 0.630;
+        /** Holding balls / handing them to the transfer. (150 deg) */
+        public static double HOLD_POS     = 0.500;
+        /** A spare spot to try something else. (69 deg) */
+        public static double EXTRA_POS    = 0.230;
+        /** true = use the servo's full 500-2500 us pulse (about 300 deg on a goBILDA torque servo). */
+        public static boolean WIDE_RANGE  = true;
+        /** Flip the servo's direction. */
+        public static boolean REVERSED    = false;
+        /** How fast the servo moves between spots, in degrees per second. 0 = as fast as it can. */
+        public static double MOVE_DEG_PER_SEC = 0;
+
+        // Used only when "flower" is configured as a Continuous Rotation servo (it spins).
+        public static double FAST_POWER     = 1.0;
+        public static double MEDIUM_POWER   = 0.6;
+        public static double SLOW_POWER     = 0.3;
+        public static double BACKWARD_POWER = -0.6;
     }
 
     // ==========================================================================================
@@ -590,19 +622,31 @@ public final class RobotConstants {
         // DISTANCE = CAMERA LENS TO TAGS, straight line (tape measure, or the HIVE line on the
         // T18 screen). 2026-12-08 MEASURED by the team: 65.5 in needs 2450 rpm, "perfect".
         // With one point, other distances follow the physics curve scaled through it.
-        // EMPTIED 2026-12-11, and that is deliberate: the one point in here, 65.5 in = 2450 rpm,
-        // was measured against the 78 DEGREE hood. At the 62 deg hood the same spot needs about
-        // 1830 rpm. Keeping it would have put every shot 620 rpm long -- far worse than no table
-        // at all, because a table point OVERRIDES the physics it disagrees with.
+        // MEASURED ON THE ROBOT with T22, 2026-12-11: 66 in = 2317 rpm, 74 in = 2335 rpm.
         //
-        // With the table empty the physics drives the RPM, and the physics is calibrated: at 78
-        // deg it reproduced that very measurement to within 2% for any aim height from 30 to 50
-        // in. Expect it to be close but not perfect at 62 deg, since the transfer efficiency
-        // (0.50) was fitted at the old hood angle.
+        // These replace the 65.5 = 2450 point, which had been taken against the OLD 78-degree
+        // hood. Real shots beat any model, so the table wins wherever it has points -- that is
+        // what a table is for.
         //
-        // REBUILD IT WITH T22: stand still, nudge the RPM until the ball goes in, D-pad right to
-        // save. Four or five points from close to far, then paste ShotTable.asJava() in here.
-        public static final double[][] RPM_TABLE = {};
+        // TWO CAVEATS BEFORE ANYONE EXTRAPOLATES FROM IT:
+        //
+        //   1. The two points are only 8 in apart and differ by 18 rpm, so the SLOPE they imply
+        //      (2.2 rpm/in) is barely distinguishable from noise. The drag-corrected physics says
+        //      about 17 rpm/in. A fit through two close points cannot settle that, so the curve
+        //      outside 66-74 in is not yet trustworthy. Add points at roughly 40, 90 and 110 in.
+        //
+        //   2. They sit about 23% above what the physics predicts at the 62-degree hood, which
+        //      most likely means the real transfer efficiency is nearer 0.41 than the no-slip
+        //      ideal of 0.50 -- i.e. the ball slips on the wheel or the hood. That is ordinary for
+        //      a flywheel shooter, and the table absorbs it near the measured points.
+        public static final double[][] RPM_TABLE = {{66, 2317}, {74, 2335}};
+
+        /**
+         * Launch angle the RPM curve uses with fewer than 2 saved points. With 2+ points ShotTable
+         * FITS the angle to them instead. This is a fitted "how the RPM grows with distance"
+         * number, not the hood angle (LAUNCH_PITCH_DEG, still used for flight time and lead).
+         */
+        public static final double RPM_MODEL_PITCH_DEG = 78.0;
 
         /**
          * About how long from "the gate opens" to the ball leaving the wheel, seconds. While
@@ -738,7 +782,7 @@ public final class RobotConstants {
         public static final double RETURN_MS = 220;
 
         /** Transfer belt power. Geared 1/6 overall; positive moves balls toward the shooter. */
-        public static final double TRANSFER_POWER = 1.0;
+        public static double TRANSFER_POWER = 1.0;   // not final: T22 tunes the volley feed speed
 
         /**
          * THE ROBOT HAS NO KICKER (confirmed 2026-12-07), so one shot is one burst of the transfer
@@ -788,6 +832,16 @@ public final class RobotConstants {
 
         /** Rapid fire: the wheel must recover to within this of target before the next dip counts. */
         public static final double REARM_RPM = 40;     // was 60 at 2400 rpm
+
+        /**
+         * Volley ball counter (2026-12-11): a ball = the wheel falls this far below its latest
+         * PEAK. Measured from the peak, not the target, because in a FAST burst the next ball
+         * arrives before the wheel is back to target (the old counter said "0 balls" for 4).
+         */
+        public static double BALL_DROP_RPM = 100;
+
+        /** After a counted ball, the wheel must climb this much off its low point to re-arm. */
+        public static double BALL_REARM_RISE_RPM = 30;
 
         /** One-click volley: how many balls one RT press fires (the robot holds 4). */
         public static final int VOLLEY_BALLS = 4;
