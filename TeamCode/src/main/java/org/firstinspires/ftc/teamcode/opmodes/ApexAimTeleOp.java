@@ -10,6 +10,7 @@ import org.firstinspires.ftc.teamcode.AimController;
 import org.firstinspires.ftc.teamcode.RobotConstants;
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.subsystems.Feeder;
+import org.firstinspires.ftc.teamcode.subsystems.Flower;
 import org.firstinspires.ftc.teamcode.subsystems.Intake;
 import org.firstinspires.ftc.teamcode.subsystems.MecanumDrive;
 import org.firstinspires.ftc.teamcode.subsystems.Odometry;
@@ -72,6 +73,7 @@ public class ApexAimTeleOp extends OpMode {
     private HiveTracker hiveTracker;
     private AimController aim;
     private Feeder feeder;
+    private Flower flower;
 
     // ---- Driver ----
     private boolean fieldCentric = false;
@@ -111,8 +113,9 @@ public class ApexAimTeleOp extends OpMode {
         aim = new AimController(odometry, hiveTracker, turret, shooter, ballSorter);
         feeder = new Feeder(hardwareMap, shooter);
         feeder.setAimGate(aim::isAimedForShot);
+        flower = new Flower(hardwareMap);              // does not move until START
 
-        turret.zeroHere();                             // turret MUST be pointing straight forward
+        turret.zeroHere();                            // turret MUST be pointing straight forward
         aim.setAssumedBall(BallType.POLLEN);
         aim.setSearchCentreRad(0);
         aim.setPreSpinRpm(Math.min(RobotConstants.Shoot.DEFAULT_RPM,
@@ -160,6 +163,7 @@ public class ApexAimTeleOp extends OpMode {
         // (Live view is NOT paused any more: with it paused the turret swept and never locked.)
         lastLoopNano = System.nanoTime();
         windowStartNano = lastLoopNano;
+        flower.stow();                                 // for now the flower stays folded up all match
         fieldForwardRad = odometry.getHeadingRad();
     }
 
@@ -467,6 +471,7 @@ public class ApexAimTeleOp extends OpMode {
         telemetry.addData("INTAKE  ", "%s | transfer %s",
                 feeder.isRapidFiring() ? "SHOOTING" : intakeMode > 0 ? "IN" : intakeMode < 0 ? "OUT" : "off",
                 transferText);
+        telemetry.addData("FLOWER  ", flower.status());
         telemetry.addData("DRIVE   ", "%s | %s",
                 fieldCentric ? "FIELD-centric" : "robot-centric",
                 slowMode ? String.format("SLOW %.0f%%", 100 * RobotConstants.Drive.SLOW_MODE_SCALE)
