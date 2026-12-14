@@ -861,7 +861,30 @@ public final class RobotConstants {
          * <p>0.129 measured with T16 on 2026-12-07 (one ramp, turning left). Raise it if repeat
          * ramps from other angles or the other direction come out larger -- keep the largest.
          */
-        public static final double KS = 0.129;
+        // 2026-12-13: 0.129 -> 0.180, from simulation against the team's OWN measurements.
+        //
+        // KS is the smallest power that breaks stiction, and it is the floor of every commanded
+        // power: rateToPower returns KS + (1-KS)*frac. At 0.129 that floor is BELOW the breakaway
+        // this robot actually has. The team timed eight ramps and got .153 .149 .163 .159 .173
+        // .149 .172 .144 -- mean 0.158, max 0.173. So as the aim error shrinks and frac goes to
+        // zero, the commanded power decays toward 0.129 and the turret simply STOPS MOVING while
+        // still pointing several degrees off.
+        //
+        // Simulated against the real servo (breakaway 0.158, 3.21 rad/s at full power, 45 ms lag,
+        // 30 fps camera at 90 ms latency), the turret parks at:
+        //     KS 0.129 -> 6.3 deg off = 7.8 in at 71 in, and NEVER reports on-target
+        //     KS 0.150 -> 2.1 deg      KS 0.165 -> 1.5 deg      KS 0.180 -> 0.9 deg
+        // 7.8 in against an 8.2 in half-window is exactly the "one ball goes in" the team saw,
+        // and "never reports on-target" is why they were firing with L2+R2 to skip the aim check.
+        //
+        // WHY ABOVE THE MEASURED MAX. Swept with the code at 0.180 and the REAL breakaway varied
+        // over 0.144-0.185 across six aiming scenarios, worst miss is 4.5 in and mean 1.5 in. At
+        // 0.173 the worst is 7.4 in. The costs are asymmetric: too high only makes the turret
+        // creep slightly faster near target, bounded by the 1.5/3.0 deg hysteresis and by
+        // MIN_RATE_RAD_S zeroing anything under 0.8 deg of error -- while too low is a dead zone
+        // and a turret that never says READY. Stiction also rises when cold, loaded or on a flat
+        // battery, so the top of the measured range plus a little is the right side to miss on.
+        public static final double KS = 0.180;
 
         /**
          * Rates below this are not worth breaking stiction for; command zero instead.
@@ -889,7 +912,11 @@ public final class RobotConstants {
          * <p>Not final: T18 changes it live (GP2 Back = turret tune page). The live value is lost
          * when the app restarts -- write the number you like here.
          */
-        public static double MAX_POWER = 0.3;
+        // 2026-12-13: 0.30 -> 0.35. With KS at 0.180 this is worth 6.0 -> 4.5 in of worst-case
+        // miss across the same sweep, almost all of it on the hardest case (a 90 deg/s chassis
+        // turn). 0.40 and above buy nothing further (4.3 in), so this is the whole of the gain
+        // for the smallest step away from what already scored.
+        public static double MAX_POWER = 0.35;
 
         /**
          * AIM OFFSET by distance, measured with T23: {camera-to-tags inches, degrees}. + = aim more
