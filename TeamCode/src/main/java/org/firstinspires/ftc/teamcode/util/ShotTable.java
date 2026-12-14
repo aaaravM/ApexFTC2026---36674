@@ -89,7 +89,18 @@ public final class ShotTable {
             return last[1];
         }
         double[] end = d < first[0] ? first : last;
-        double pitch = fittedPitchDeg(dz, rise, ball);
+        // BELOW the table, use the REAL hood angle; above it, the fit.
+        //
+        // Without this, every shot closer than the table's first point commands a FLAT 2317 rpm.
+        // With two saved points 8 in apart whose rpm rises 0.78%, fittedPitchDeg must put the
+        // bottom of the fixed-angle curve between them -- it returns ~39 deg, not the real 62 deg
+        // hood. A minimum at ~67 in means the model wants MORE rpm at every closer distance, so
+        // the Math.min below pins the answer to the 66 in value. Same rpm + fixed hood = the same
+        // trajectory, so the ball flew 61.5 in of floor distance wherever the robot stood: ~18 in
+        // long at 44 in, ~46 in long at 32 in, against a 5.6 in vertical acceptance.
+        double pitch = d < first[0]
+                ? RobotConstants.Shoot.LAUNCH_PITCH_DEG
+                : fittedPitchDeg(dz, rise, ball);
         double mEnd = model(end[0], dz, rise, ball, pitch);
         double mHere = model(d, dz, rise, ball, pitch);
         if (Double.isNaN(mEnd) || Double.isNaN(mHere) || mEnd <= 1) return end[1];
