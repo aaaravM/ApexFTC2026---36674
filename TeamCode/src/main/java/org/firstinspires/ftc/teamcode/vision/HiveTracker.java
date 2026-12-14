@@ -188,6 +188,7 @@ public class HiveTracker {
 
         AprilTagClusterDetection best = null;
         AprilTagClusterDetection sticky = null;
+        AprilTagClusterDetection preferred = null;
 
         for (AprilTagDetection detection : detections) {
             // BIOBUZZ CELLs report as clusters. A CELL returns ONE cluster detection when at least
@@ -225,7 +226,12 @@ public class HiveTracker {
                 best = cluster;
             }
             if (cluster.metadata.shortName.equals(lockedClusterName)) sticky = cluster;
+            if (cluster.metadata.shortName.equals(preferredClusterName)) preferred = cluster;
         }
+
+        // The auto's choice of CELL beats everything below whenever that CELL is in view (after a
+        // tip the other CELL faces up; aiming at the one that just tipped wastes the balls).
+        if (preferred != null) sticky = preferred;
 
         // STAY ON ONE CLUSTER. Both of an alliance's clusters (e.g. RED SCORING and RED AUDIENCE)
         // can be in frame together, at different places. Picking whichever showed more tags this
@@ -393,6 +399,20 @@ public class HiveTracker {
      * pre-tip position cannot drag the aim.
      */
     public void resetEstimate() { hasEstimate = false; lockedClusterName = null; }
+
+    /** CELL cluster to aim at whenever it is in view (e.g. "RED SCORING"); null = no preference. */
+    private String preferredClusterName;
+
+    /**
+     * Prefer this cluster over any other of our alliance's. Used by the autonomous: after the first
+     * tip the far CELL faces up, so the second and third volleys must go there. If it is not in view
+     * the tracker falls back to its normal choice rather than aiming at nothing.
+     */
+    public void setPreferredCluster(String shortName) {
+        if (shortName == null ? preferredClusterName == null : shortName.equals(preferredClusterName)) return;
+        preferredClusterName = shortName;
+        resetEstimate();   // the old estimate is of the other CELL: start fresh
+    }
 
     /** The cluster currently aimed at, or null. */
     public String getLockedClusterName() { return lockedClusterName; }

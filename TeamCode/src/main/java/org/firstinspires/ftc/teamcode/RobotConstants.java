@@ -128,15 +128,17 @@ public final class RobotConstants {
     //     the "paste" lines from its screen into here.
     // ==========================================================================================
     public static final class Flower {
-        // 2026-12-13: from T24 on the robot (WIDE range, FORWARD).
-        /** Folded up / out of the way. (78 deg) */
-        public static double STOW_POS     = 0.260;
-        /** Down, picking balls up off the floor. (189 deg) */
-        public static double INTAKE_POS   = 0.630;
-        /** Holding balls / handing them to the transfer. (150 deg) */
-        public static double HOLD_POS     = 0.500;
-        /** A spare spot to try something else. (69 deg) */
-        public static double EXTRA_POS    = 0.230;
+        // 2026-12-13 (second T24 run, WIDE range, FORWARD). Only STOW and INTAKE are used.
+        /** Folded up / out of the way. (0 deg) */
+        public static double STOW_POS     = 0.000;
+        /** Down into a FLOWER, about 13 in from the robot's centre. (144 deg) */
+        public static double INTAKE_POS   = 0.480;
+        /** Spare. (45 deg) */
+        public static double HOLD_POS     = 0.150;
+        /** Spare. (12 deg) */
+        public static double EXTRA_POS    = 0.040;
+        /** How far the flower reaches from the robot's centre in INTAKE, inches. */
+        public static final double INTAKE_REACH_IN = 13.0;
         /** true = use the servo's full 500-2500 us pulse (about 300 deg on a goBILDA torque servo). */
         public static boolean WIDE_RANGE  = true;
         /** Flip the servo's direction. */
