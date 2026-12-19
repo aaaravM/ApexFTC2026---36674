@@ -1,5 +1,7 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.robotcore.util.Range;
+
 import org.firstinspires.ftc.teamcode.subsystems.BallSorter;
 import org.firstinspires.ftc.teamcode.subsystems.PoseSource;
 import org.firstinspires.ftc.teamcode.subsystems.Shooter;
@@ -7,6 +9,7 @@ import org.firstinspires.ftc.teamcode.subsystems.Turret;
 import org.firstinspires.ftc.teamcode.util.BallType;
 import org.firstinspires.ftc.teamcode.util.AimOffsetTable;
 import org.firstinspires.ftc.teamcode.util.Ballistics;
+import org.firstinspires.ftc.teamcode.util.ShotTable;
 import org.firstinspires.ftc.teamcode.vision.HiveTracker;
 
 /**
@@ -92,6 +95,16 @@ public class AimController {
     public void setFlywheelEnabled(boolean enabled) { flywheelEnabled = enabled; }
     public boolean isFlywheelEnabled() { return flywheelEnabled; }
 
+    /**
+     * AUTO ONLY (TipAuto sets it; TeleOp never does, so TeleOp is unchanged). While the flywheel
+     * is OFF, send it no power at all. Without this, every loop with a firing solution still
+     * called setTargetRpm (a short full-power pulse) before idle() set 0 again, so a "stopped"
+     * wheel kept being kicked and hovered at a few hundred rpm -- above the 300 rpm the auto's
+     * belt waits for, so the belt never ran while collecting and only 2 GARDEN balls got in.
+     */
+    private boolean quietWhenOff = false;
+    public void setQuietWhenOff(boolean quiet) { quietWhenOff = quiet; }
+
     public boolean isAimingEnabled() { return aimingEnabled; }
 
     /**
@@ -104,6 +117,10 @@ public class AimController {
         // averaging window they depend on.
         shooter.update();
 
+        // Tell the RPM table which way round the HIVE we are standing. Refreshed every loop, so
+        // unlike the gunner's trim it can never carry a stale value into the next OpMode.
+        ShotTable.setCurrentYawDeg(hiveTracker.getLastYawDeg());
+
         if (!aimingEnabled) {
             // Release the turret servos rather than holding them at neutral. Two CR servos' real
             // stop points never match, so at "zero power" they creep against each other, draw
@@ -115,6 +132,7 @@ public class AimController {
             solution = new Ballistics.Solution();
             solution.failReason = "auto-aim off";
             flipping = false;
+            haveLock = false;      // so re-enabling aim cannot resurrect a volley lock from before
             return;
         }
 
@@ -131,6 +149,13 @@ public class AimController {
         if (loaded != BallType.NONE) assumedBall = loaded;
 
         if (!hiveTracker.hasTarget()) {
+            // Drop any volley lock: the distance it froze an RPM for is no longer known to be
+            // true. VOLLEY_MAX_MS is 3000 and an estimate goes stale after 1.5 s, so a dropout
+            // fits inside one volley -- and without this the remaining balls would be re-commanded
+            // the RPM latched before the dropout, which can be a thousand RPM off if the robot
+            // drove meanwhile. Clearing it makes the lock re-latch from the real state on
+            // reacquisition, which is what it was always meant to do.
+            haveLock = false;
             solution = new Ballistics.Solution();
             solution.failReason = String.format("no HIVE target (%.1fs stale)",
                     hiveTracker.getEstimateAgeSec());
@@ -223,25 +248,75 @@ public class AimController {
         //
         // solve() leaves fieldAzimuthRad and leadAngleRad at 0 on its early returns, so an invalid
         // solution falls back to the straight bearing rather than trusting those fields.
-        // Measured aim offset for this distance (T23) plus the gunner's live trim.
+        // Measured aim offset for this distance (T23), PLUS a term that grows with how far round
+        // the HIVE face we are standing, plus the gunner's live trim.
+        //
+        // The angle term is there because the team's own measurements say the correction is not a
+        // constant (2026-12-15, all four taken with a healthy Pinpoint):
+        //
+        //     square on          0      needed nothing at all
+        //     right corner      -2.25
+        //     left corner       -2.5
+        //     past the corner   -2.5 was NOT enough; every ball hit the left side
+        //
+        // A flat number cannot satisfy those: it is too much square on and too little past the
+        // corners. Scaling with |yaw| fits all four, and it is signed the same way on both sides,
+        // which a tag-to-CELL parallax error would not be -- so this is NOT that, whatever it is.
+        //
+        // |yaw|, not yaw: the two corners wanted the SAME sign.
+        double absYawDeg = Math.abs(hiveTracker.getLastYawDeg());
+        double angleOffsetDeg = Range.clip(
+                RobotConstants.Turret.AIM_OFFSET_PER_ABS_YAW * absYawDeg,
+                -RobotConstants.Turret.AIM_OFFSET_ANGLE_MAX_DEG,
+                RobotConstants.Turret.AIM_OFFSET_ANGLE_MAX_DEG);
+
         double dist = solution.tableDistanceIn > 0 ? solution.tableDistanceIn : hiveTracker.getLastRange();
-        offsetRad = AimOffsetTable.radAt(dist);
+        offsetRad = AimOffsetTable.radAt(dist) + Math.toRadians(angleOffsetDeg);
         double trim = aimTrimRad + offsetRad;
 
         double aimAzimuth, aimLead;
         if (solution.valid) {
             aimAzimuth = solution.fieldAzimuthRad;
             aimLead = solution.leadAngleRad;
-            shooter.setTargetRpm(solution.flywheelRpm);
+            if (flywheelEnabled || !quietWhenOff) shooter.setTargetRpm(solution.flywheelRpm);
         } else {
             aimAzimuth = Math.atan2(hiveTracker.getTargetFieldY() - muzzleFieldY,
                                     hiveTracker.getTargetFieldX() - muzzleFieldX);
             aimLead = 0;
             // Hold the last good speed so we are ready the moment we are back in range.
-            shooter.setTargetRpm(shooter.getTargetRpm());
+            if (flywheelEnabled || !quietWhenOff) shooter.setTargetRpm(shooter.getTargetRpm());
         }
         if (!flywheelEnabled) shooter.idle();          // shooter switched off: coast, keep aiming
-        turret.setTargetFieldAngleRad(aimAzimuth + trim, heading);
+        // FREEZE THE AIM WHILE A VOLLEY IS IN THE AIR.
+        //
+        // Until 2026-12-14 the turret kept re-solving between balls 1 and 4, so every ball in a
+        // burst left on a slightly different line. The team saw all three symptoms of that at
+        // once: "the 4th one mostly misses", "not shooting in a smooth arc", and "the balls hit
+        // themselves in the air" -- which is what happens when ball 4 is thrown across ball 3's
+        // path. It is also why FAST burst beat ACCURATE: FAST gets all four out before the aim
+        // can wander far, which treated the symptom.
+        //
+        // Lock the FIELD angle, not the turret angle, so the chassis-rotation feedforward still
+        // holds the shot steady if the robot is nudged. The RPM is frozen with it: re-solving
+        // distance mid-burst moves the wheel for the same reason.
+        if (aimLocked) {
+            if (!haveLock) {
+                lockedAzimuthRad = aimAzimuth + trim;
+                lockedRpm = shooter.getTargetRpm();
+                haveLock = true;
+                // Setting targetAngleRad is NOT enough on its own: while the camera is fresh the
+                // turret loop servos on the live bearing and never reads targetAngleRad. Expire
+                // the stored sighting so the locked angle takes effect on the next loop, not 0.35 s
+                // into the burst -- and see the !aimLocked gate on setVisionError below, which
+                // keeps it expired for the rest of the volley.
+                turret.dropVisionError();
+            }
+            turret.setTargetFieldAngleRad(lockedAzimuthRad, heading);
+            if (flywheelEnabled || !quietWhenOff) shooter.setTargetRpm(lockedRpm);
+        } else {
+            haveLock = false;
+            turret.setTargetFieldAngleRad(aimAzimuth + trim, heading);
+        }
 
         // ---- Vision closes the turret loop, and also measures the turret -------------------
         //
@@ -262,7 +337,15 @@ public class AimController {
             // we must shoot at. It is zero on a stationary robot, which is how the autonomous
             // shoots, so verify its sign while driving rather than parked.
             double bearing = Math.toRadians(hiveTracker.getLastBearingDeg());
-            turret.setVisionError(bearing + aimLead + trim, hiveTracker.getLastFrameNano());
+            // NOT while a volley is locked. Feeding a new bearing here re-arms isVisionFresh(), and
+            // a fresh sighting outranks the commanded angle inside Turret.update(), so the lock
+            // would be overridden once per camera frame -- roughly every 40 ms at decimation 3 --
+            // and all four balls would leave on different lines exactly as before the lock existed.
+            // The turret MEASUREMENT below still runs: it only corrects the dead-reckoned angle
+            // estimate and never steers, so the estimate stays honest through the burst.
+            if (!aimLocked) {
+                turret.setVisionError(bearing + aimLead + trim, hiveTracker.getLastFrameNano());
+            }
 
             // And run the relation backwards to measure the turret itself: the target's bearing
             // from the LENS in the robot frame, minus the camera-frame bearing, minus the fixed
@@ -364,7 +447,21 @@ public class AimController {
             searchCentreRad = here;
             return;
         }
-        turret.commandScanRate(flipDir * RobotConstants.Turret.FLIP_RATE_RAD_S,
+        // flipGoalRad is a ROBOT-frame angle, but Turret.update() adds a FIELD-frame feedforward
+        // (rate += -headingVelRad) to everything it is commanded. So while the chassis spins, that
+        // term subtracts from the flip rate -- and the chassis is always spinning the way that
+        // caused the flip, so it always subtracts. Past FLIP_RATE (150 deg/s) of chassis rotation
+        // it REVERSES the flip: the turret travels away from flipGoalRad, runs into the opposite
+        // soft limit where the power is zeroed, and sits there with flipping still true. The fire
+        // gate is `!flipping`, so the driver gets "not ready" for as long as the spin lasts. That
+        // is the team's "spin fast and switch sides -> goes back and forth and wont let me shoot".
+        //
+        // Pre-cancelling the feedforward here makes the net ROBOT-frame rate exactly flipDir*150
+        // deg/s. Needed power is rateToPower(2.618) = 0.52, still inside FLIP_MAX_POWER = 0.6, so
+        // no ceiling moves. Inert when the chassis is not rotating, and runFlip only runs while
+        // flipping, so the aiming path and search() are untouched.
+        turret.commandScanRate(flipDir * RobotConstants.Turret.FLIP_RATE_RAD_S
+                        + odometry.getHeadingVelRad(),
                 RobotConstants.Turret.FLIP_MAX_POWER);
     }
 
@@ -482,6 +579,14 @@ public class AimController {
         if (!assumedBall.canFire()) return "BALL NOT IDENTIFIED -- will not fire";
         if (!hiveTracker.hasTarget()) return "NO TARGET";
         if (!solution.valid) return "NO SOLUTION: " + solution.failReason;
+        // Parked AT a soft limit, with the HIVE past it, is NOT the same as "a bit off target",
+        // and the screen used to report it as the latter. The turret is already giving everything
+        // it has and the error will never shrink; the driver has to turn the ROBOT. Without this
+        // line the gunner sits waiting for a number to come down that physically cannot.
+        if (turret.isTargetBeyondLimit()) {
+            return String.format("TURRET AT ITS LIMIT (%+.1f deg) -- TURN THE ROBOT",
+                    turret.getErrorDeg());
+        }
         if (!turret.isOnTarget()) return String.format("TURRET %+.1f deg", turret.getErrorDeg());
         if (!shooter.isAtSpeed()) {
             // Say WHY it is not at speed when the shooter knows. "SPINNING" forever and "jammed"
@@ -503,6 +608,30 @@ public class AimController {
 
     /** Turn the search sweep off, e.g. while bench-testing the turret by hand. */
     public void setSearchEnabled(boolean enabled) { searchEnabled = enabled; }
+
+    private boolean aimLocked, haveLock;
+    private double lockedAzimuthRad, lockedRpm;
+
+    /**
+     * Hold the aim and the RPM exactly where they are. Call with the volley state every loop so
+     * all four balls of a burst leave on the SAME line.
+     */
+    /**
+     * Freeze the aim for the duration of a volley. OFF by default, deliberately.
+     *
+     * <p>Until 2026-12-15 this was a silent no-op: it set {@code targetAngleRad}, but the turret
+     * loop prefers a fresh camera bearing and so never read it. Every field test the team liked --
+     * including the close-in, square-on shooting they describe as "on point" -- was therefore run
+     * with the aim NOT frozen. Making the freeze real is a behaviour change to a path that already
+     * scores, so it is gated off here rather than shipped on. Set
+     * {@link RobotConstants.Turret#FREEZE_AIM_DURING_VOLLEY} true to try it, one change at a time,
+     * and only once there is a known-good baseline to compare against.
+     */
+    public void setAimLocked(boolean locked) {
+        aimLocked = locked && RobotConstants.Turret.FREEZE_AIM_DURING_VOLLEY;
+    }
+
+    public boolean isAimLocked() { return aimLocked && haveLock; }
 
     /** True while sweeping to look for the HIVE rather than tracking it. */
     public boolean isSearching() { return searching; }

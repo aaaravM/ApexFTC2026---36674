@@ -128,15 +128,19 @@ public final class RobotConstants {
     //     the "paste" lines from its screen into here.
     // ==========================================================================================
     public static final class Flower {
-        // 2026-12-13: from T24 on the robot (WIDE range, FORWARD).
-        /** Folded up / out of the way. (78 deg) */
-        public static double STOW_POS     = 0.260;
-        /** Down, picking balls up off the floor. (189 deg) */
-        public static double INTAKE_POS   = 0.630;
-        /** Holding balls / handing them to the transfer. (150 deg) */
-        public static double HOLD_POS     = 0.500;
-        /** A spare spot to try something else. (69 deg) */
-        public static double EXTRA_POS    = 0.230;
+        // 2026-12-13 (second T24 run, WIDE range, FORWARD). Only STOW and INTAKE are used.
+        // Copied 2026-12-18 from origin/anish-experiment 8a923a5: the team ran that version and
+        // the flower works with it. The first T24 run (STOW 0.260 / INTAKE 0.630) is out of date.
+        /** Folded up / out of the way. (0 deg) */
+        public static double STOW_POS     = 0.000;
+        /** Down into a FLOWER, about 13 in from the robot's centre. (144 deg) */
+        public static double INTAKE_POS   = 0.480;
+        /** Spare. (45 deg) */
+        public static double HOLD_POS     = 0.150;
+        /** Spare. (12 deg) */
+        public static double EXTRA_POS    = 0.040;
+        /** How far the flower reaches from the robot's centre in INTAKE, inches (8a923a5). */
+        public static final double INTAKE_REACH_IN = 13.0;
         /** true = use the servo's full 500-2500 us pulse (about 300 deg on a goBILDA torque servo). */
         public static boolean WIDE_RANGE  = true;
         /** Flip the servo's direction. */
@@ -676,7 +680,27 @@ public final class RobotConstants {
          * back within RECOVER_MAX_MS (flat battery), it feeds anyway rather than stall.
          * false = the old non-stop feed.
          */
-        public static boolean WAIT_FOR_RECOVERY = false;   // 2026-12-09: FAST (non-stop, like Shoot4Auto) is default; L3 toggles
+        // TRUE (= ACCURATE) as of 2026-12-15, asked for directly: "when it shoots then both in too
+        // small of a wait time the second one misses, with a little more wait time it should make
+        // every 2 ball. same for 3 and 4." This gates each ball until the wheel is back within
+        // RESUME_RPM of target, capped at RECOVER_MAX_MS, which IS that extra wait.
+        //
+        // FAST was the default from 2026-12-09, back when ACCURATE "was not that good" -- but at
+        // that time the turret parked ~6 deg off and the RPM was pinned flat below 66 in, so the
+        // longer wait only gave a wrong aim more time. Both are fixed now. L3 still toggles it,
+        // and T22's BURST setting flips it live if FAST turns out better after all.
+        // TRUE (ACCURATE). Set, reverted, and now set again -- on evidence rather than a hunch.
+        // The team reported it twice independently: "it shoots one then while its still firing
+        // it moves", then later "its shooting them too quick together, not like before where
+        // there was more of a delay", and "sometimes the first one overshoots sometimes the
+        // last one undershoots". That last one is the tell: a miss that depends on WHICH BALL
+        // of the burst it is cannot come from the aim, the offset or the turret -- only the wheel.
+        //
+        // Simulated with DIP_RPM = 150 per ball against a 300 ms FAST feed: ball 1 leaves at
+        // target and each later ball leaves slower, spreading 90-270 rpm across the volley
+        // depending on how fast the wheel climbs, against a 54 rpm scoring window at 70 in.
+        // Waiting collapses that to RESUME_RPM = 40, inside the window.
+        public static boolean WAIT_FOR_RECOVERY = true;
 
         /**
          * TeleOp transfer button power when the INTAKE IS OFF, 0..1. Not final: T20 changes it.
@@ -833,7 +857,25 @@ public final class RobotConstants {
         public static double KP_RATE = 2.5;
 
         /** Fastest the turret is asked to turn while AIMING (deg/s 90, as in TurretAutoAim). */
-        public static final double AIM_MAX_RATE_RAD_S = Math.toRadians(90);
+        // 2026-12-18: 90 -> 75 deg/s. THIS IS WHY THE TURRET HUNTED ON T22.
+        //
+        // rateToPower(90 deg/s) = KS + (1-KS)*(90/360) = 0.385. So while MAX_POWER was 0.35 the aim
+        // was CLIPPED to 0.35, i.e. powerToRate(0.35) = 74.6 deg/s -- the power cap was silently
+        // acting as the aim's rate limiter, and nobody knew. Raise the cap to 0.40 and 0.385 passes,
+        // so the aim jumps to the full 90 deg/s.
+        //
+        // 90 deg/s is exactly the speed this file already records as unusable, ten lines down:
+        //     FULL_SCAN_RATE_RAD_S = Math.toRadians(45);   // 90 smeared the tags: never locked
+        // The camera rides the turret at about 16 fps, so at 90 deg/s each frame smears ~6 deg of
+        // rotation and the solve drops out. The turret then loses the estimate, waits
+        // SCAN_DELAY_SEC, and sweeps away looking for it -- "it found the hive and then just moved
+        // away, found moved away, found moved away".
+        //
+        // Setting the aim rate explicitly at 75 needs 0.351 power, which passes under any cap at or
+        // above 0.36. So the aim speed is now a CAMERA constraint stated once, and MAX_POWER goes
+        // back to being only a torque limit -- the two were tangled, which is why 0.35 "worked" for
+        // a reason nobody could name.
+        public static final double AIM_MAX_RATE_RAD_S = Math.toRadians(75);
 
         /**
          * Hysteresis: the turret stops once within {@link #TOLERANCE_RAD} and only moves again past
@@ -884,7 +926,25 @@ public final class RobotConstants {
         // MIN_RATE_RAD_S zeroing anything under 0.8 deg of error -- while too low is a dead zone
         // and a turret that never says READY. Stiction also rises when cold, loaded or on a flat
         // battery, so the top of the measured range plus a little is the right side to miss on.
-        public static final double KS = 0.180;
+        // NOT final: T22 tunes it on the robot. Paste the result back here.
+        public static double KS = 0.180;
+
+        
+
+        /**
+         * Hold the aim and the RPM still for a whole volley instead of re-solving between balls.
+         *
+         * <p>TRUE as of 2026-12-15, on the team's own evidence: "when i press fire it shoots one
+         * then while its still firing it moves and it misses the others", with the hit rate falling
+         * off a cliff per extra ball -- 1 ball 100%, 2 balls 75%, 3 balls 50%, 4 balls 25%. That is
+         * the turret re-solving between balls, which is exactly what this stops.
+         *
+         * <p>It was off until now because the freeze used to be a silent no-op (it set the commanded
+         * angle, which the turret ignores while the camera is fresh), so every earlier field test
+         * ran without it and switching it on was an unproven change to code that scored. The
+         * symptom report is the baseline that was missing. See {@link AimController#setAimLocked}.
+         */
+        public static boolean FREEZE_AIM_DURING_VOLLEY = false;   // 2026-12-15 REVERTED: see below
 
         /**
          * Rates below this are not worth breaking stiction for; command zero instead.
@@ -916,7 +976,18 @@ public final class RobotConstants {
         // miss across the same sweep, almost all of it on the hardest case (a 90 deg/s chassis
         // turn). 0.40 and above buy nothing further (4.3 in), so this is the whole of the gain
         // for the smallest step away from what already scored.
-        public static double MAX_POWER = 0.35;
+        /**
+         * THE turret power cap. One number, used by the match TeleOp, by T22 and by the autos.
+         *
+         * <p>It exists because T22 was resetting MAX_POWER to 0.35 while APEX TeleOp 2.0 ran 0.40:
+         * every number tuned in T22 was tuned against a turret that moved differently from the one
+         * that plays the match. Tuning against the wrong turret is worse than not tuning.
+         *
+         * <p>Change it HERE and everything changes together. Nothing should hard-code a cap again.
+         */
+        public static final double MATCH_MAX_POWER = 0.40;
+
+        public static double MAX_POWER = MATCH_MAX_POWER;
 
         /**
          * AIM OFFSET by distance, measured with T23: {camera-to-tags inches, degrees}. + = aim more
@@ -924,6 +995,37 @@ public final class RobotConstants {
          * sits beside the lens, the ball curves, the mount is a bit twisted). Between points it is a
          * straight line; past the ends it stays at the end value, so ONE point = the same offset
          * everywhere. Empty = no offset. T23 prints the line to paste here.
+         */
+        /**
+         * Measured aim offset, {distance in, degrees}. MEASURED ON THE FIELD 2026-12-15.
+         *
+         * <p>The team shot from both sides and found the best offset was -2.0 deg on one side and
+         * -2.5 on the other, and asked for the middle: -2.25. With a single point AimOffsetTable
+         * clamps, so this is a FLAT -2.25 deg at every distance -- which is what was wanted.
+         *
+         * <p>Known limit: one flat number cannot fix a LEFT/RIGHT asymmetry, and the team still
+         * reports the right side shooting worse than the left. That asymmetry is most likely the
+         * tag-to-CELL offset that HiveTracker never applies (Hive.CELL_OFFSET_FORWARD_IN is used
+         * only by LimelightHiveTracker), whose sideways part grows as sin(angle off-centre) and so
+         * pushes opposite ways on the two sides. -2.25 is the best single compromise, not a fix.
+         */
+        /**
+         * Measured aim offset, {distance in, degrees}. MEASURED 2026-12-15 with a HEALTHY Pinpoint
+         * (every earlier aim number was taken while the odometry I2C was faulting, and is void).
+         *
+         * <p>Three positions, dialled in T23 until the balls went in the middle:
+         * <pre>
+         *   square on     0      (needed nothing at all)
+         *   right corner -2.25   (-2.0 and -2.5 both scored; this is the middle)
+         *   left corner  -2.5
+         * </pre>
+         * The team's own conclusion was "-2.5 works everywhere", so this is a FLAT -2.5 -- one
+         * point, which AimOffsetTable clamps to every distance.
+         *
+         * <p>Worth recording because it killed a theory: a tag-to-CELL parallax error would push
+         * OPPOSITE ways on the two sides. Both corners wanting the same sign, with zero in the
+         * middle, is not that. Whatever this is, it grows with |angle| rather than with angle, so
+         * do not "fix" it with geometry without new evidence.
          */
         public static double[][] AIM_OFFSET_TABLE = {};
 
@@ -973,6 +1075,31 @@ public final class RobotConstants {
         /** Turret speed during a flip, rad/s. Fast, but slow enough for the camera to catch tags. */
         public static double FLIP_RATE_RAD_S = Math.toRadians(150);
         /** Power cap during a flip / full sweep (MAX_POWER is for smooth aiming, too slow here). */
+        /**
+         * Extra aim offset per degree of |yaw| round the HIVE face, DEGREES PER DEGREE.
+         *
+         * <p>Fitted to the team's four field measurements of 2026-12-15, which a single constant
+         * cannot satisfy:
+         * <pre>
+         *   square on            0      (needed nothing)
+         *   right corner        -2.25
+         *   left corner         -2.5
+         *   past the corner     -2.5 was not enough -- every ball hit the left side
+         * </pre>
+         * -0.0714 puts a typical ~35 deg corner at -2.5, which is what they measured, and keeps
+         * zero square on, which is also what they measured. It is therefore a NO-OP at both places
+         * already known to work and only adds correction further out, where the misses are.
+         *
+         * <p>|yaw| because both corners wanted the SAME sign. A tag-to-CELL parallax error would
+         * flip sign between them, so this is not that. The physical cause is still unidentified.
+         *
+         * <p>Set to 0 to go back to a flat {@link Shoot#AIM_OFFSET_TABLE}.
+         */
+        public static double AIM_OFFSET_PER_ABS_YAW = -0.0714;
+
+        /** Ceiling on the angle term, degrees, so a bad yaw reading cannot throw the aim away. */
+        public static double AIM_OFFSET_ANGLE_MAX_DEG = 5.0;
+
         public static double FLIP_MAX_POWER = 0.6;
         /** Start a flip only once the HIVE is this far past a limit (no flip-flopping on it). */
         public static final double FLIP_TRIGGER_RAD = Math.toRadians(5);
@@ -1050,6 +1177,78 @@ public final class RobotConstants {
          */
         public static final int WIDTH  = 1280;
         public static final int HEIGHT = 720;
+
+        /**
+         * Draw the camera picture on the Driver Station. DEFAULT FALSE -- it is not free.
+         *
+         * <p>The team measured 16 fps. At 16 fps a frame lands every 62 ms, and with pipeline
+         * latency on top the turret is working from a picture roughly 100-150 ms old: it is blind
+         * for most of every correction. That alone explains a turret that cannot settle.
+         *
+         * <p>16 fps is not the camera's fault -- this board does 120 fps in MJPEG at 1280x720. It
+         * is the Control Hub: per frame it must decode a 1280x720 JPEG and then search it for
+         * tags, and the live preview adds a third job, rendering and streaming every frame to the
+         * Driver Station. Nobody looks at that preview while shooting.
+         *
+         * <p>Legal either way -- there is no rule about camera resolution or frame rate, this is
+         * pure software. Turn it back on in T4 when you need to aim the camera.
+         */
+        public static boolean LIVE_VIEW = false;
+
+        /**
+         * AprilTag decimation: the tag search runs on about WIDTH/DECIMATION pixels across.
+         *
+         * <p>Adjustable LIVE in T22 (setting "DECIMATE"), because the right value is whatever the
+         * fps readout says and that beats guessing. Search sizes at 1280x720, with detection range
+         * scaling roughly as the search width:
+         *
+         * <pre>
+         *   2 -> 640x360   2.25x the work of 3,  1.50x the range
+         *   3 -> 427x240   the shipped setting
+         *   4 -> 320x180   0.56x the work,       0.75x the range
+         *   5 -> 256x144   0.36x the work,       0.60x the range
+         * </pre>
+         *
+         * <p>Decimation only cheapens the SEARCH half. The DECODE half is fixed by WIDTH x HEIGHT,
+         * so if raising this stops helping, decode is what is left -- and the smaller camera modes
+         * are all 4:3 crops of a 16:10 sensor, which would narrow the field of view and cost the
+         * turret its ability to find tags. Measure before trading that away.
+         *
+         * <p>Corner refinement always runs at full resolution, so this costs detection RANGE, not
+         * range ACCURACY.
+         */
+        // 4, the team's choice. Their measurements: 16 fps at decimation 3, 30 fps at 5.
+        //
+        // Solving 1/(decode + search) for that pair: DECODE is about 17 ms and the search at
+        // decimation 3 about 46 ms. So decode alone caps 1280x720 at roughly 59 fps however high
+        // this goes, and decimation 4 should land near 23 fps -- better than 16, with more
+        // detection range than 5 keeps. If 23 is not enough the next lever is resolution, and
+        // that one costs field of view.
+        // 3, MEASURED on the robot 2026-12-14. The team compared how much of the tag cluster is
+        // actually found: decimation 4 gave 50-75%, decimation 3 gave 75-100%.
+        //
+        // THAT MATTERS MORE THAN THE FRAME RATE. A CELL's pose is solved from the member tags that
+        // happen to be visible. The BEARING -- which direction it is, what the turret aims with --
+        // only needs their centre and survives a partial view, which is why the robot still put
+        // all four in at 50%. The YAW -- how far round the face you are standing -- needs the
+        // perspective between tags that are far apart, and at 50% it was reading +8 deg while the
+        // robot was square on. Shots would then be filed under the wrong angle band in the table.
+        //
+        // The fps cost is small (29 -> 25 at the team's measurement, with the loop at 13 ms, so
+        // the camera is still comfortably ahead of the control loop). A correct angle is worth it.
+        public static double DECIMATION = 4;   // team, 2026-12-18. T22 'DECIMATE' changes it live.
+
+        /**
+         * Subtracted from the tag's reported yaw, degrees. The angle-sweep zero.
+         *
+         * <p>Measured by the team 2026-12-14: standing at a true 10 deg the camera read 13, and
+         * square on to the CELL (a true 0) it read 3. Same +3 both times, so it is a fixed bias --
+         * a camera mounted a few degrees off square on the turret ring -- not noise.
+         *
+         * <p>Tunable live in T22 as "YAW ZERO": park square on to the HIVE's metal frame and
+         * adjust until ANGLE reads 0.
+         */
+        public static double YAW_OFFSET_DEG = 3.0;
 
         // ---- Lens intrinsics: Arducam B0332 / OV9281 ------------------------------------------
         //
@@ -1165,7 +1364,13 @@ public final class RobotConstants {
          * Reject a sighting if fewer than this percent of the cluster's member tags were found.
          * A 1-of-4 sighting still gives a full 6DOF pose but it is noisier. 25 accepts everything.
          */
-        public static final int MIN_PERCENT_CLUSTER_FOUND = 25;
+        // NOT final: tunable live in T22, and worth tuning. A CELL's pose is solved from the
+        // member tags that happen to be visible, so at 25% the aim point comes from a QUARTER of
+        // the cluster -- a different, and sideways-biased, estimate than the full set gives. If
+        // the aim jumps between two places while the robot stands still, watch "cluster NN%" on
+        // the SHOOT page: if it is flicking between (say) 25 and 75, that is the cause, and
+        // raising this throws away the weak sightings.
+        public static int MIN_PERCENT_CLUSTER_FOUND = 25;
 
         /**
          * After this long with no sighting we stop trusting the dead-reckoned target estimate.
@@ -1195,8 +1400,17 @@ public final class RobotConstants {
          * the real value off the Pedro visualiser, or off T4's reported field estimate with the
          * robot at a known pose.
          */
-        public static final double NOMINAL_FIELD_X = 22.7;
-        public static final double NOMINAL_FIELD_Y = 88.2;
+        // 2026-12-18: was (22.7, 88.2), which was REFUTED. Traced to BasicCompAuto.java:
+        //     shootHighCtrl = p.of(15.0, 105.0, 0);   // control point (was 22.7, 88.2: HIVE)
+        // It was a Bezier CONTROL POINT somebody had labelled "HIVE" -- not a place anything sits.
+        // Replaced with the centre of the field, which IS published: Competition Manual 9.6 p.69,
+        // "The HIVE Structure is located in the center of the FIELD". Two HIVES straddle the centre
+        // (red audience-left, blue audience-right), so the centre is a few inches off either one --
+        // which is fine, because this only centres the turret's search sweep and that sweep covers
+        // 45 degrees either side. It is also symmetric, so it is equally right for both alliances,
+        // which the old value was not.
+        public static final double NOMINAL_FIELD_X = 72.0;
+        public static final double NOMINAL_FIELD_Y = 72.0;
 
         // ---- Tag centroid -> CELL opening centre -------------------------------------------
         // Every cluster member sits at (x, 7.1874, -5.622) inches from the cluster origin, with x

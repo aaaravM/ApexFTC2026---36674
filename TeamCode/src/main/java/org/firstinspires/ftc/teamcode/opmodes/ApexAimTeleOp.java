@@ -181,6 +181,8 @@ public class ApexAimTeleOp extends OpMode {
         driver();
         gunner();
 
+        // All four balls of a burst leave on the SAME line -- see AimController.setAimLocked.
+        aim.setAimLocked(feeder.isVolleyActive());
         aim.setAimingEnabled(aimOn);
         aim.setFlywheelEnabled(shooterOn);
         aim.update();
@@ -328,7 +330,12 @@ public class ApexAimTeleOp extends OpMode {
         }
 
         double stick = gamepad2.right_stick_x;
-        aim.setManualTurretPower(Math.abs(stick) > 0.15 ? -stick * MANUAL_TURRET_POWER : 0);
+        // DEAD BAND 0.35, not 0.15. Any non-zero manual power makes AimController.driveTurret()
+        // call turret.setRawPower() and skip turret.update() ENTIRELY -- auto-aim is not merely
+        // overridden, it stops running. A gunner's right stick resting at 0.16, or a worn stick
+        // that does not centre, therefore kills aiming silently for the whole match. T22 never
+        // calls this at all, which is exactly why T22 aims and this OpMode did not.
+        aim.setManualTurretPower(Math.abs(stick) > 0.35 ? -stick * MANUAL_TURRET_POWER : 0);
     }
 
     private void saveTablePoint(Ballistics.Solution s) {
@@ -388,10 +395,11 @@ public class ApexAimTeleOp extends OpMode {
     private void mechanisms() {
         double intakePower = intakeMode * Intake.MAIN_POWER;
 
-        // The rule: intake running -> transfer only at the slow percentage.
-        double transferMag = intakeMode != 0
-                ? RobotConstants.Feed.TRANSFER_WITH_INTAKE_POWER
-                : RobotConstants.Feed.TRANSFER_CLICK_POWER;
+        // INDEPENDENT, as asked for on 2026-12-15: the transfer button means the same thing
+        // whether or not the intake is running. It used to drop to TRANSFER_WITH_INTAKE_POWER
+        // (40%) the moment the intake came on, so the same press did two different things
+        // depending on a toggle on the other trigger, with nothing on screen to say so.
+        double transferMag = RobotConstants.Feed.TRANSFER_CLICK_POWER;
         double transferPower = 0;
         if (gamepad1.left_bumper || gamepad2.left_bumper) transferPower = -transferMag;
         else if (transferOn) transferPower = transferMag;
@@ -434,10 +442,13 @@ public class ApexAimTeleOp extends OpMode {
                 ? String.format(">>>  SHOOTING  ball %d  <<<", feeder.getVolleyBalls() + 1)
                 : String.format(">>>  SHOOTING  ball %d waits for %s", feeder.getVolleyBalls() + 1,
                         feeder.getWaitReason());
+        // MANUAL FIRST. While the stick is driving the turret, auto-aim is not running at all, so
+        // READY would be a lie -- it can read true by accident and hide the one line that explains
+        // why nothing is going in. This must outrank every other status.
+        else if (aim.isTurretManual())   status = "TURRET BY HAND -- LET GO OF THE RIGHT STICK";
         else if (aim.isFlipping())       status = "TURRET FLIPPING round to the other side...";
         else if (aim.isReadyToFire())    status = shotPending ? "FIRING..." : "#####  READY -> R2  #####";
         else if (shotPending)            status = "R2 pressed, waiting: " + aim.getReadinessText();
-        else if (aim.isTurretManual())   status = "TURRET BY HAND (let go of the stick)";
         else                             status = aim.getReadinessText();
         telemetry.addLine(status);
 

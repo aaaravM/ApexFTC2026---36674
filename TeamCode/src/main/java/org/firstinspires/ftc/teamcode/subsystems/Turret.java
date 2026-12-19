@@ -341,6 +341,21 @@ public class Turret {
         return (System.nanoTime() - visionErrorNano) / 1e9 < RobotConstants.Turret.VISION_FRESH_SEC;
     }
 
+    /**
+     * Expire the stored vision error NOW, so {@link #getDesiredAngleRad} and {@link #update} fall
+     * back to the commanded angle on the very next loop instead of waiting out
+     * {@link RobotConstants.Turret#VISION_FRESH_SEC}.
+     *
+     * <p>Needed because {@link #setTargetFieldAngleRad} alone cannot freeze the aim: while vision
+     * is fresh the loop servos on {@link #compensatedVisionError()} and never reads
+     * {@code targetAngleRad} at all. AimController calls this when it latches a volley lock;
+     * without it the "frozen" azimuth is a no-op for the first 0.35 s of every burst, which is
+     * most of one.
+     */
+    public void dropVisionError() {
+        visionErrorNano = 0L;
+    }
+
     // ==============================================================================================
     // Control
     // ==============================================================================================
@@ -432,6 +447,12 @@ public class Turret {
         // the loop: never differentiate the vision bearing, which arrives at camera rate and is
         // held constant between frames, so a 50 Hz loop differentiating it sees a staircase --
         // spikes on frame boundaries, zero in between.
+        // NOT dead-banded, on purpose. A 3 deg/s dead band was added on 2026-12-15 to pre-empt
+        // parked-robot IMU noise commanding exactly KS with an alternating sign (real motion at
+        // KS = 0.180, harmless buzz at the old 0.129) and REVERTED the same day: KS = 0.180 is
+        // already committed and scoring, the team is not reporting twitch on it, and this is the
+        // aiming path that works. Add it back only if twitch actually shows up, as a single change
+        // with a T22 knob so it can be dialled on the field instead of guessed at here.
         rate += -headingVelRad;
 
         rate = Range.clip(rate, -RobotConstants.Turret.MAX_RATE_RAD_S,
@@ -548,6 +569,9 @@ public class Turret {
     // ==============================================================================================
     // State
     // ==============================================================================================
+
+    /** True while parked in the stop zone -- for the tuner screen. */
+    public boolean isHolding() { return holding; }
 
     /** On target: inside the stop zone (and, while parked there, until it drifts past RESUME). */
     public boolean isOnTarget() {

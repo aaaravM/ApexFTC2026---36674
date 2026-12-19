@@ -71,10 +71,19 @@ public class HiveTracker {
     /** The cluster we are aiming at; others are ignored while it stays in view. */
     private String lockedClusterName;
     /** How long the locked cluster may be hidden before we accept a different one. */
-    private static final double CLUSTER_SWITCH_SEC = 1.0;
+    // 1.0 -> 4.0 on 2026-12-14. The HIVE has TWO CELLs and both belong to your alliance, so both
+    // pass the alliance filter and compete to be `best`. At 1.0 s, losing the locked CELL for a
+    // moment -- which happens every time the turret slews or a ball crosses the lens -- let the
+    // other one win, which moved the aim point, which swung the turret, which lost the first one
+    // again. The team saw exactly that: "the turret keeps switching between 2 views even though
+    // its standing still" and "sometimes it suddenly cant see it after some shots and turns
+    // around". 4 s is longer than any slew or dropout and still lets a real re-target through.
+    private static final double CLUSTER_SWITCH_SEC = 4.0;
+
 
     // Most recent raw sighting, for telemetry.
     private double lastRange, lastBearingDeg, lastElevationDeg;
+    private double lastYawDeg;
     private int lastPercentFound;
     private String lastClusterName = "none";
     private int detectionCount;
@@ -95,8 +104,9 @@ public class HiveTracker {
         // straight into HiveTracker's field estimate and from there into every ballistic solution.
         // It would read as "the shooter is miscalibrated" for the rest of the season.
         aprilTag = new AprilTagProcessor.Builder()
-                .setDrawAxes(true)
-                .setDrawTagOutline(true)
+                // Overlays exist only for the preview, so they follow it.
+                .setDrawAxes(RobotConstants.Camera.LIVE_VIEW)
+                .setDrawTagOutline(RobotConstants.Camera.LIVE_VIEW)
                 .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
                 .setLensIntrinsics(
                         RobotConstants.Camera.fxAt(RobotConstants.Camera.WIDTH),
@@ -105,17 +115,15 @@ public class HiveTracker {
                         RobotConstants.Camera.cyAt(RobotConstants.Camera.HEIGHT))
                 .build();
 
-        // Decimation 3 at 1280x720 (the only small-enough mode the camera offers) -- the same
-        // setting the team's working TurretAutoAim used. It searches a ~427x240 image, so it is
-        // about as fast as the old 640x400 at 2. Lower to 2 if far tags drop out.
-        aprilTag.setDecimation(3);
+        // See RobotConstants.Camera.DECIMATION. T22 can change it live while watching fps.
+        aprilTag.setDecimation((float) RobotConstants.Camera.DECIMATION);
 
         visionPortal = new VisionPortal.Builder()
                 .setCamera(hardwareMap.get(WebcamName.class, RobotConstants.Names.WEBCAM))
                 .setCameraResolution(new Size(RobotConstants.Camera.WIDTH, RobotConstants.Camera.HEIGHT))
                 .addProcessor(aprilTag)
                 .setStreamFormat(VisionPortal.StreamFormat.MJPEG)
-                .enableLiveView(true)
+                .enableLiveView(RobotConstants.Camera.LIVE_VIEW)
                 .build();
     }
 
@@ -210,6 +218,9 @@ public class HiveTracker {
             //
             // An explicit TARGET_CLUSTER_SHORT_NAME still wins when set, for bench testing against
             // whichever cluster is to hand.
+            // A manual pin (T22's LOCK button) beats everything -- see lockCluster.
+            if (pinnedClusterName != null && !pinnedClusterName.equals(cluster.metadata.shortName)) continue;
+
             String wanted = RobotConstants.Hive.TARGET_CLUSTER_SHORT_NAME;
             if (wanted != null) {
                 if (!wanted.equals(cluster.metadata.shortName)) continue;
@@ -231,6 +242,16 @@ public class HiveTracker {
         // can be in frame together, at different places. Picking whichever showed more tags this
         // frame made the aim point jump between them and the turret twitch side to side. Keep the
         // one we are locked on while it is still seen; switch only once it has been gone a while.
+        // KNOWN LIMIT, left alone on purpose: a barely-seen lock outranks a well-seen rival, and
+        // because accepting it refreshes lastSightingNano the switch timer below never starts
+        // counting. After a tip, one steeply-angled tag of the CELL that stopped scoring can hold
+        // the lock while the new scoring CELL sits in the same frame at 100%. Letting a much better
+        // rival take over was tried on 2026-12-15 and REVERTED: this sticky rule is what stopped
+        // the turret "switching between 2 views even though its standing still", and that twitch is
+        // a certain regression on the field the team has, while the tip is a competition risk they
+        // cannot reproduce yet (one physical CELL). GP2 SQUARE in TeleOp forces a re-acquire, and
+        // TipAuto calls resetEstimate() after its tip. Fix this with a real tip signal, not a
+        // visibility race.
         if (sticky != null) {
             best = sticky;
         } else if (best != null && lockedClusterName != null
@@ -271,6 +292,9 @@ public class HiveTracker {
 
         lastRange = best.ftcPose.range;
         lastBearingDeg = best.ftcPose.bearing;
+        // How far round the HIVE's face we are standing. 0 = square on to it, which is what
+        // the team calls 0 degrees. This is the axis of their angle sweep.
+        lastYawDeg = best.ftcPose.yaw - RobotConstants.Camera.YAW_OFFSET_DEG;
         lastElevationDeg = best.ftcPose.elevation;
         lastPercentFound = best.percentClusterFound;
         lastClusterName = best.metadata.shortName;
@@ -392,7 +416,17 @@ public class HiveTracker {
      * Throw away the estimate. Do this when the HIVE tips, or at the start of TeleOp, so a stale
      * pre-tip position cannot drag the aim.
      */
-    public void resetEstimate() { hasEstimate = false; lockedClusterName = null; }
+    /**
+     * Forget the target and choose again from the next frame. lastYawDeg is cleared with it: it is
+     * only ever written on a new sighting, so otherwise a "forget and look again" would still hand
+     * ShotTable the yaw band of the CELL we just gave up on -- and after a tip that is the wrong
+     * side of the HIVE. The pin (if any) is deliberately kept: it is explicit operator intent.
+     */
+    public void resetEstimate() {
+        hasEstimate = false;
+        lockedClusterName = null;
+        lastYawDeg = 0;
+    }
 
     /** The cluster currently aimed at, or null. */
     public String getLockedClusterName() { return lockedClusterName; }
@@ -400,6 +434,24 @@ public class HiveTracker {
     // Telemetry accessors.
     public double getLastRange() { return lastRange; }
     public double getLastBearingDeg() { return lastBearingDeg; }
+
+    /** Off-axis angle to the HIVE face, degrees. 0 = square on. The angle-sweep test axis. */
+    public double getLastYawDeg() { return lastYawDeg; }
+
+    /**
+     * Pin the tracker to one CELL by name, or null to let it choose again.
+     *
+     * <p>For the angle sweep: with both CELLs of the HIVE in frame there is no way for the code to
+     * know which one the team means, and a swap mid-test invalidates the shot being measured.
+     */
+    public void lockCluster(String shortName) {
+        if (shortName != null && !shortName.equals(lockedClusterName)) hasEstimate = false;
+        pinnedClusterName = shortName;
+    }
+
+    public String getPinnedClusterName() { return pinnedClusterName; }
+
+    private String pinnedClusterName;
     public double getLastElevationDeg() { return lastElevationDeg; }
     public int getLastPercentFound() { return lastPercentFound; }
     public String getLastClusterName() { return lastClusterName; }
@@ -409,4 +461,7 @@ public class HiveTracker {
     public void close() { if (visionPortal != null) visionPortal.close(); }
 
     public VisionPortal getVisionPortal() { return visionPortal; }
+
+    /** Change the tag-search decimation while running, so fps can be tuned by eye in T22. */
+    public void setDecimation(double d) { aprilTag.setDecimation((float) d); }
 }

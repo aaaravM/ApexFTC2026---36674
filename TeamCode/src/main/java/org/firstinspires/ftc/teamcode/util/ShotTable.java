@@ -32,15 +32,45 @@ public final class ShotTable {
     /** Points closer than this are the same spot: saving again replaces the old one. */
     private static final double SAME_SPOT_IN = 6.0;
 
-    /** Sorted by distance. [i][0] = inches, [i][1] = rpm. */
+    /**
+     * Saved shots. [i] = {distance in, yaw deg, rpm}, sorted by distance within a yaw band.
+     *
+     * <p>YAW is how far round the HIVE's face the robot was standing, 0 = square on to the metal
+     * frame. It is a separate axis from distance because the CELL is a tilted slot, not a hole:
+     * the same flight that drops in at 0 deg arrives across the opening at 40 deg.
+     */
     private static final List<double[]> points = new ArrayList<>();
+
+    /** Saved shots are grouped into bands this wide, matching the team's 10-degree sweep. */
+    public static final double YAW_BAND_DEG = 10.0;
+
+    /**
+     * Yaw of the shot being solved right now, set each loop by AimController.
+     *
+     * <p>A static, like trimRpm, because Ballistics.solve is static and threading a yaw through
+     * every caller would touch half the repo. Unlike trimRpm it is REFRESHED EVERY LOOP rather
+     * than remembered, so it cannot go stale between OpModes.
+     */
+    private static double currentYawDeg = 0;
+
+    public static synchronized void setCurrentYawDeg(double y) { currentYawDeg = y; }
+
+    public static synchronized double getCurrentYawDeg() { return currentYawDeg; }
+
+    private static double band(double yawDeg) {
+        return Math.round(yawDeg / YAW_BAND_DEG) * YAW_BAND_DEG;
+    }
 
     /** Gunner trim, RPM, added to every shot. Not saved; 0 at every app start. */
     private static double trimRpm = 0;
 
     static {
+        // Accepts both shapes: {distance, rpm} from before yaw existed (treated as 0 deg, square
+        // on), and {distance, yaw, rpm} from the angle sweep.
         for (double[] p : RobotConstants.Shoot.RPM_TABLE) {
-            if (p != null && p.length >= 2) add(p[0], p[1]);
+            if (p == null) continue;
+            if (p.length >= 3)      add(p[0], p[1], p[2]);
+            else if (p.length == 2) add(p[0], 0.0, p[1]);
         }
     }
 
@@ -70,10 +100,72 @@ public final class ShotTable {
      */
     public static synchronized double rpmAt(double distanceIn, double physicsRpm,
                                             double dz, double rise, BallType ball) {
-        return baseRpmAt(distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
+        return rpmAt(distanceIn, currentYawDeg, physicsRpm, dz, rise, ball);
     }
 
-    private static double baseRpmAt(double d, double physicsRpm, double dz, double rise, BallType ball) {
+    /**
+     * RPM for a shot of {@code distanceIn} taken from {@code yawDeg} round the HIVE face.
+     *
+     * <h3>How the two axes combine</h3>
+     * Saved shots are grouped into {@link #YAW_BAND_DEG} bands. Within a band the distance maths
+     * is EXACTLY what it has always been -- straight line between saved points, physics curve
+     * past the ends -- so a table with one band behaves identically to before yaw existed. Across
+     * bands the answer is a straight line between the two that bracket the shot, and clamped to
+     * the nearest band outside the range that has data.
+     *
+     * <p>Blending bands rather than fitting a surface is deliberate: with a handful of points a
+     * fitted surface can do anything between them, and this robot has already lost a day to a
+     * curve fit inventing a shape its data never showed it.
+     */
+    public static synchronized double rpmAt(double distanceIn, double yawDeg, double physicsRpm,
+                                            double dz, double rise, BallType ball) {
+        List<Double> bands = bandsWithData();
+        if (bands.isEmpty()) return physicsRpm + trimRpm;
+        if (bands.size() == 1) {
+            return inBand(bands.get(0), distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
+        }
+        double y = yawDeg;
+        if (y <= bands.get(0)) {
+            return inBand(bands.get(0), distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
+        }
+        if (y >= bands.get(bands.size() - 1)) {
+            return inBand(bands.get(bands.size() - 1), distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
+        }
+        for (int i = 0; i < bands.size() - 1; i++) {
+            double lo = bands.get(i), hi = bands.get(i + 1);
+            if (y <= hi) {
+                double f = (y - lo) / (hi - lo);
+                double a = inBand(lo, distanceIn, physicsRpm, dz, rise, ball);
+                double b = inBand(hi, distanceIn, physicsRpm, dz, rise, ball);
+                return a + f * (b - a) + trimRpm;
+            }
+        }
+        return inBand(bands.get(bands.size() - 1), distanceIn, physicsRpm, dz, rise, ball) + trimRpm;
+    }
+
+    /** Distinct yaw bands that have at least one saved shot, ascending. */
+    private static List<Double> bandsWithData() {
+        List<Double> out = new ArrayList<>();
+        for (double[] p : points) {
+            double b = band(p[1]);
+            if (!out.contains(b)) out.add(b);
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
+    /** The old distance-only lookup, restricted to the shots saved in one yaw band. */
+    private static double inBand(double bandDeg, double d, double physicsRpm,
+                                 double dz, double rise, BallType ball) {
+        List<double[]> in = new ArrayList<>();
+        for (double[] p : points) {
+            if (Math.abs(band(p[1]) - bandDeg) < 1e-9) in.add(p);
+        }
+        return baseRpmAt(in, d, physicsRpm, dz, rise, ball);
+    }
+
+    private static double baseRpmAt(List<double[]> points, double d, double physicsRpm,
+                                    double dz, double rise, BallType ball) {
         int n = points.size();
         if (n == 0) return physicsRpm;
 
@@ -83,10 +175,10 @@ public final class ShotTable {
                 double[] a = points.get(i), b = points.get(i + 1);
                 if (d <= b[0]) {
                     double f = (d - a[0]) / (b[0] - a[0]);
-                    return a[1] + f * (b[1] - a[1]);
+                    return a[2] + f * (b[2] - a[2]);
                 }
             }
-            return last[1];
+            return last[2];
         }
         double[] end = d < first[0] ? first : last;
         // BELOW the table, use the REAL hood angle; above it, the fit.
@@ -103,13 +195,13 @@ public final class ShotTable {
                 : fittedPitchDeg(dz, rise, ball);
         double mEnd = model(end[0], dz, rise, ball, pitch);
         double mHere = model(d, dz, rise, ball, pitch);
-        if (Double.isNaN(mEnd) || Double.isNaN(mHere) || mEnd <= 1) return end[1];
-        double r = end[1] * mHere / mEnd;
+        if (Double.isNaN(mEnd) || Double.isNaN(mHere) || mEnd <= 1) return end[2];
+        double r = end[2] * mHere / mEnd;
         // SAFETY: a fit from points close together cannot know the far-away shape. A fixed-angle
         // curve turns UP again very close in, and a fit can put that turn anywhere (2 points 8 in
         // apart put it at 66 in: "50 in needs 3760"). So: closer than the table never needs MORE
         // than its closest point, farther never LESS than its farthest. Save points there to know.
-        return d < first[0] ? Math.min(r, end[1]) : Math.max(r, end[1]);
+        return d < first[0] ? Math.min(r, end[2]) : Math.max(r, end[2]);
     }
 
     /** Ballistic RPM shape at camera-to-tags distance k for a launch angle. NaN if unreachable. */
@@ -140,7 +232,7 @@ public final class ShotTable {
             for (double[] pt : points) {
                 double r = model(pt[0], dz, rise, ball, p);
                 if (Double.isNaN(r) || r <= 1) { ok = false; break; }
-                double e = Math.log(pt[1] / r);
+                double e = Math.log(pt[2] / r);
                 sum += e; sum2 += e * e; m++;
             }
             if (!ok || m == 0) continue;
@@ -162,23 +254,43 @@ public final class ShotTable {
 
     /** Save "at this distance, this RPM scores". Replaces a point within 6 in of it. */
     public static synchronized void add(double distanceIn, double rpm) {
+        add(distanceIn, currentYawDeg, rpm);
+    }
+
+    /**
+     * Save "standing this far away and this far round the HIVE face, this RPM scores".
+     *
+     * <p>Replaces a shot within {@link #SAME_SPOT_IN} inches IN THE SAME YAW BAND, so re-shooting
+     * 60 in at +30 deg overwrites the old 60 in at +30 deg but leaves 60 in at 0 deg alone.
+     */
+    public static synchronized void add(double distanceIn, double yawDeg, double rpm) {
         if (distanceIn <= 0 || rpm <= 0) return;
+        double b = band(yawDeg);
         for (int i = 0; i < points.size(); i++) {
-            if (Math.abs(points.get(i)[0] - distanceIn) < SAME_SPOT_IN) { points.remove(i); break; }
+            double[] q = points.get(i);
+            if (Math.abs(band(q[1]) - b) < 1e-9 && Math.abs(q[0] - distanceIn) < SAME_SPOT_IN) {
+                points.remove(i); break;
+            }
         }
         int at = 0;
         while (at < points.size() && points.get(at)[0] < distanceIn) at++;
-        points.add(at, new double[]{distanceIn, rpm});
+        points.add(at, new double[]{distanceIn, b, rpm});
         version++;
     }
 
     /** Delete the point nearest this distance. Returns false if the table is empty. */
     public static synchronized boolean removeNearest(double distanceIn) {
         if (points.isEmpty()) return false;
-        int best = 0;
-        for (int i = 1; i < points.size(); i++) {
-            if (Math.abs(points.get(i)[0] - distanceIn) < Math.abs(points.get(best)[0] - distanceIn)) best = i;
+        // Nearest in (distance, yaw) together, so deleting a bad 30-degree shot cannot silently
+        // remove the 0-degree one at the same distance. 1 degree counts as 0.5 inch.
+        double b = band(currentYawDeg);
+        int best = -1; double bestD = Double.MAX_VALUE;
+        for (int i = 0; i < points.size(); i++) {
+            double[] q = points.get(i);
+            double dd = Math.abs(q[0] - distanceIn) + 0.5 * Math.abs(band(q[1]) - b);
+            if (dd < bestD) { bestD = dd; best = i; }
         }
+        if (best < 0) return false;
         points.remove(best);
         version++;
         return true;
@@ -196,7 +308,7 @@ public final class ShotTable {
         StringBuilder sb = new StringBuilder();
         for (double[] p : points) {
             if (sb.length() > 0) sb.append("  ");
-            sb.append(String.format("%.0fin=%.0f", p[0], p[1]));
+            sb.append(String.format("%.0fin@%+.0f=%.0f", p[0], p[1], p[2]));
         }
         return sb.toString();
     }
@@ -206,7 +318,7 @@ public final class ShotTable {
         StringBuilder sb = new StringBuilder("{");
         for (double[] p : points) {
             if (sb.length() > 1) sb.append(", ");
-            sb.append(String.format("{%.0f, %.0f}", p[0], p[1]));
+            sb.append(String.format("{%.0f, %.0f, %.0f}", p[0], p[1], p[2]));
         }
         return sb.append("}").toString();
     }

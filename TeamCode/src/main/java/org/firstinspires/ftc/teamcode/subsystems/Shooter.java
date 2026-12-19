@@ -133,6 +133,20 @@ public class Shooter {
     /** Same as {@link #idle()}: the motors coast. Kept for the callers that use it. */
     public void stop() { idle(); }
 
+    /**
+     * BRAKE instead of FLOAT whenever the power is 0: a wheel switched off STOPS in about a second
+     * instead of coasting for many. Only the autonomous uses it, for the moments it runs the
+     * transfer belt to pull balls in -- a coasting wheel would still fling the top ball out.
+     * Put it back to false BEFORE asking for a speed again: with BRAKE on, every moment the
+     * controller asks for 0 power would brake the wheel. A new Shooter (every op-mode) is FLOAT.
+     */
+    public void setBrakeWhenStopped(boolean brake) {
+        DcMotor.ZeroPowerBehavior b = brake
+                ? DcMotor.ZeroPowerBehavior.BRAKE : DcMotor.ZeroPowerBehavior.FLOAT;
+        primary.setZeroPowerBehavior(b);
+        if (secondary != null) secondary.setZeroPowerBehavior(b);
+    }
+
     /** Raw power to both motors, for tuning OpModes only. Bypasses the controller. */
     public void setRawPower(double p) {
         rawMode = true;
